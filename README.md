@@ -236,3 +236,211 @@ to avoid a second toast from `mortel-toast`.
 
 Only sensitive input fields are blanked in screenshots; text on the page is not;
 cross-origin iframes and images without CORS remain empty.
+
+### Optional follow-up window (0.7)
+
+The default widget retains the title, type picker, optional intake chat and close-on-send flow.
+Enable the simpler, single-field form and the panel after sending explicitly:
+
+```blade
+<x-feedback-hub::floating-button
+    :follow-up-url="route('feedback.follow-up')"
+    :follow-up-wait-ms="3000"
+    context-label="Delivery planning"
+    :my-feedback-url="route('feedback.mine')"
+    :my-feedback-badge="2"
+/>
+```
+
+All new props are optional. `followUpUrl` defaults to null; `followUpWaitMs` to 3000.
+`contextLabel` defaults to the selected element's label plus the document title.
+`myFeedbackUrl` adds “Mijn feedback” to the choice menu; `myFeedbackBadge` (integer,
+default 0) shows a count when positive, including on the floating button.
+
+With `followUpUrl`, description is required unless a video is attached. The submitted
+type is `bug`; title is the first 80 characters of the description, or
+`Video-feedback`. Existing server validation still requires title. Closing before
+sending preserves the draft during this page session. The trash control discards
+the text with an undo action.
+
+The app owns and authenticates the follow-up endpoints. The package adds no routes,
+AI calls or configuration keys. After the report endpoint returns HTTP 201 with
+`id` (the report UUID), the widget sends JSON `{"report":"<uuid>"}` to
+`followUpUrl`, using the same CSRF/session handling as report submission.
+Respond with:
+
+```json
+{
+  "summary": {
+    "title": "Delivery time",
+    "saw": "Only a date",
+    "wants": "Also the time",
+    "where": "Delivery planning"
+  },
+  "questions": [
+    {
+      "id": "audience",
+      "topic": "Who",
+      "question": "Who needs to see this?",
+      "hint": null,
+      "options": ["Everyone", "Only me", "My team"]
+    }
+  ],
+  "edit_url": "/my-feedback/report-uuid",
+  "later": false
+}
+```
+
+`summary` and `edit_url` may be null. Supply zero to two questions, each with
+three string options. Text is rendered as text, never HTML; edit links accept
+only HTTP(S). The optional boolean `later` defaults to false. HTTP 202 or
+`later: true` means follow-up will come via the inbox: the widget finishes with
+the inbox notice, preserves any supplied summary and skips immediate questions.
+This is an accepted result, not an error. For example, return HTTP 202 with
+`{"later":true}`, optionally including `summary` and `edit_url`.
+A timeout or failure also finishes immediately with an inbox notice;
+the app must arrange any later inbox question. No polling occurs. Closing while
+waiting does not cancel the already saved report.
+
+Each answer is a separate JSON POST to `followUpUrl + '/answers'`:
+`{"report":"<uuid>","question_id":"audience","answer":"Everyone","skipped":false}`.
+A skip sends `answer:null, skipped:true`. Free text is limited to 500 characters.
+The next question appears after 250 ms even when saving the answer fails; the
+app should retain unanswered questions in its inbox. Authorize report ownership
+and validate question IDs and answers in the app.
+
+### Recording activity (0.7 migration required)
+
+Publish the package migrations again and run migrations in every application
+database (including tenant databases where applicable):
+
+```sh
+php artisan vendor:publish --tag=feedback-hub-migrations
+php artisan migrate
+```
+
+The new migration adds nullable `activity` (JSON, array cast) and
+`recording_seconds` (decimal seconds). Recording uploads submit up to 500 entries:
+
+```json
+{"t":1.2,"type":"click","label":"Save","selector":"#save","path":"/deliveries"}
+```
+
+Each new recording begins with a `start` entry:
+`{"t":0,"type":"start","label":"Page title","selector":"","path":"/deliveries"}`.
+It preserves the starting page even when navigation (including Back) happens
+before the first click. Its label is the redacted document title, limited to
+60 characters. A `start` entry is optional for compatibility with older clients;
+when supplied, it must be first and may occur at most once. It counts toward the
+500-entry limit.
+
+Other types are `click` and `navigate` (history changes and Livewire navigation).
+Times are seconds since recording started, rounded to one decimal. Labels use
+control text, aria-label or a field label, never field values (max 60 characters).
+Selectors are limited to 200 characters and paths to 500, without query or hash.
+Clicks inside the widget and recording controls are ignored. The server validates
+limits, removes query/hash from paths and sanitizes strings. Unknown activity keys
+are rejected. Activity is stored separately from `session_data` and shown on the
+admin detail page; it is never added to the GitHub issue body.
+
+The follow-up URL **must be same-origin** (same scheme, host and port as the
+current page). The widget rejects external POST endpoints before fetching;
+CSRF headers and retries are only used on the current origin. This does not
+change the follow-up JSON contract.
+
+The component emits page-local JSON outside its persisted wrapper, so
+`contextLabel`, `myFeedbackBadge` and `myFeedbackUrl` refresh on
+`livewire:navigated`. Hosts may update any subset without navigating:
+
+```js
+window.dispatchEvent(new CustomEvent('feedback-hub:update', {
+    detail: { contextLabel: 'Delivery planning', myFeedbackBadge: 3, myFeedbackUrl: '/my-feedback' }
+}));
+```
+
+A retained draft is offered as “Verder met je tekst” in the choice menu, alongside
+new screenshot/video and My feedback. Its original URL, page title, context label,
+element label and viewport stay with it across navigation; updates apply to new
+feedback. Choosing a new screenshot or recording starts a new draft. Closing
+during submission/upload does not cancel delivery: success is announced by toast
+and follow-up runs without reopening the window.
+
+### Host conversation handoff and button status
+
+Hosts can take over immediately after storage, without the package's follow-up
+request or sent panel. Every successful submission dispatches the cancelable
+window event `feedback-hub:submitted` with `{ reportId }` (the saved report UUID).
+Call `event.preventDefault()` synchronously to close and reset the widget and
+handle the conversation yourself. Without cancellation the existing flow stays
+unchanged, including follow-up when configured. The stored payload stays unchanged.
+
+```blade
+<x-feedback-hub::floating-button
+    follow-up-url="/feedback/follow-up"
+    submit-label="Discuss with AI"
+    :notice="['title' => 'Your team receives this.', 'text' => 'AI helps clarify your feedback first.']"
+    :status="$feedbackStatus"
+/>
+```
+
+`submitLabel` defaults to null (the existing send label/icon); a supplied label
+adds a sparkle icon. `notice` defaults to null and accepts `title` (bold opening)
+and `text` (remaining sentence), both plain strings. No HTML is accepted.
+Both props refresh from page-local JSON on `livewire:navigated`, alongside
+`status`, `contextLabel`, `myFeedbackUrl` and `myFeedbackBadge`.
+
+`status` defaults to null and has this shape:
+
+```js
+const status = {
+    state: 'busy', // 'busy', 'attention', or null
+    label: 'AI is reviewing your feedback', // optional clickable pill
+    items: [{ id: 'report-uuid', title: 'Delivery time', line: 'Reviewing', state: 'busy' }]
+};
+window.dispatchEvent(new CustomEvent('feedback-hub:update', { detail: { status } }));
+window.addEventListener('feedback-hub:submitted', event => {
+    event.preventDefault();
+    openConversation(event.detail.reportId);
+});
+window.addEventListener('feedback-hub:open', event => openConversation(event.detail.id));
+```
+
+Busy adds a rotating ring and a spinner; attention adds an orange pill/sparkle
+and orange item markers. The button count continues to use `myFeedbackBadge`.
+Items appear above My feedback in the choice menu. Clicking an item emits
+`feedback-hub:open { id }`; the pill uses the first item matching the overall
+state, falling back to the first item. Supply an item when supplying a label.
+These clicks only emit the event; the host owns opening/closing its conversation.
+The optional label also accepts `{ strong: '1 question', text: 'about your feedback' }`.
+`strong` is bold, and orange in the attention state; string labels keep working.
+Host text is rendered through `x-text`, never as HTML.
+
+While the host window is open, hide the floating controls and dismiss the menu:
+
+```js
+window.dispatchEvent(new CustomEvent('feedback-hub:update', { detail: { hidden: true } }));
+// On close/minimize:
+window.dispatchEvent(new CustomEvent('feedback-hub:update', { detail: { hidden: false } }));
+```
+
+`hidden` defaults to false and persists across navigation until the host updates
+it. It hides the round button, pill and choice menu, without interrupting a
+recording or submission. Updates may contain any subset of props; `status: null`
+clears the host status. None of these extensions require AI or add package routes.
+
+### Host trigger on phones
+
+Optionally pass `mobile-trigger="host" mobile-anchor="[data-feedback-trigger]"`
+to `floating-button`. At widths up to 760px this hides only the floating button
+and pill and places the existing menu below the element matching `mobile-anchor`
+(fallback: 60px from the top). Wider screens and the default remain unchanged.
+The host trigger dispatches `open-feedback-hub` to open the menu; a status bar
+can dispatch `open-feedback-hub-status` to open the current conversation.
+Use the same `status` and `myFeedbackBadge` values, following `feedback-hub:update`
+and its `hidden` flag. Stop the trigger click propagation so the menu's outside
+click handler does not immediately dismiss it. No report content is rendered by
+these events; ownership checks remain in the host conversation route.
+
+Host feedback chrome should carry `data-feedback-hub-exclude` so it is left out
+of captured screenshots. In host mobile mode opening the menu focuses its first
+item; closing it restores focus to the matching `mobile-anchor` element.
