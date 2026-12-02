@@ -1,6 +1,8 @@
 window.FeedbackHubInspector = {
     active: false,
     screenshotTimeout: 10000,
+    // Left out of the screenshot, so never something to point at either: what you point at is what the screenshot shows.
+    captureExclude: ['[data-feedback-hub-widget]', '[data-feedback-hub-exclude]', '#feedback-hub-instruction-banner', '#feedback-hub-interaction-blocker', '#feedback-hub-highlight-overlay'],
     selectedElement: null,
     highlightOverlay: null,
     interactionBlocker: null,
@@ -125,14 +127,18 @@ window.FeedbackHubInspector = {
         if (this.interactionBlocker) this.interactionBlocker.style.display = 'none';
         if (this.highlightOverlay) this.highlightOverlay.style.display = 'none';
 
-        const element = document.elementFromPoint(x, y);
+        const stack = document.elementsFromPoint(x, y);
 
         if (this.interactionBlocker) this.interactionBlocker.style.display = blockerDisplay;
         if (this.highlightOverlay) this.highlightOverlay.style.display = overlayDisplay;
 
-        if (element === this.instructionBanner || this.instructionBanner?.contains(element)) return null;
+        if (stack[0] && (stack[0] === this.instructionBanner || this.instructionBanner?.contains(stack[0]))) return null;
 
-        return element;
+        // The feedback button, its status pill and host chrome are not in the screenshot: pointing at them would leave
+        // only an empty marker. Take what lies beneath them instead.
+        const excluded = this.captureExclude.join(',');
+
+        return stack.find((element) => !element.closest(excluded)) ?? null;
     },
 
     handleDocumentClick(event) {
@@ -237,7 +243,7 @@ window.FeedbackHubInspector = {
                     clip: 'viewport',
                     scale: 1,
                     dpr: 1, // Keep CSS-pixel dimensions on retina screens too.
-                    exclude: ['[data-feedback-hub-widget]', '[data-feedback-hub-exclude]', '#feedback-hub-instruction-banner', '#feedback-hub-interaction-blocker'],
+                    exclude: this.captureExclude.filter((selector) => selector !== '#feedback-hub-highlight-overlay'),
                     plugins: [redaction],
                 });
 

@@ -123,7 +123,8 @@ exercise the endpoint.
 ## Screen recording
 
 When the browser can record (`getDisplayMedia` and `MediaRecorder`), the feedback button first asks
-"Schermafbeelding" (point at an element, as before) or "Video opnemen". A video starts right away and
+"Schermafbeelding" (point at an element, as before; the widget itself and `[data-feedback-hub-exclude]` host chrome
+are skipped, so pointing at the button or its status pill selects what lies beneath) or "Video opnemen". A video starts right away and
 asks for this tab only where the browser supports it (`preferCurrentTab`, `displaySurface: 'browser'`,
 `monitorTypeSurfaces: 'exclude'`). A small bar shows the time and a Stop button. The widget is wrapped in
 `x-persist`, so with Livewire `wire:navigate` the recording keeps running across pages; a full page load
