@@ -203,3 +203,20 @@ it('returns the placeholder when the screenshot module cannot load or never fini
         ->assertScript('window.displayMediaCalls', 0)
         ->assertScript('window.FeedbackHubInspector.highlightOverlay.style.display', 'none');
 })->with(['missing', 'hanging']);
+
+it('points at what lies beneath the feedback button and host chrome, never at the widget itself', function (): void {
+    $page = feedbackPage('normal');
+    $page->assertScript('!!window.FeedbackHubInspector?.highlightOverlay');
+    $page->script(<<<'JS'
+        const under = document.createElement('div');
+        under.id = 'under';
+        under.style.cssText = 'position:fixed;inset:0;z-index:1';
+        document.body.appendChild(under);
+        const chrome = document.querySelector('[data-feedback-hub-exclude]');
+        chrome.style.cssText = 'position:fixed;top:0;left:0;z-index:2;background:#fff';
+        const at = (element) => { const r = element.getBoundingClientRect(); return window.FeedbackHubInspector.getElementAtPoint(r.left + r.width / 2, r.top + r.height / 2); };
+        window.pointed = { button: at(document.querySelector('.fh-button'))?.id, chrome: at(chrome)?.id };
+        JS);
+    $page->assertScript('window.pointed.button', 'under')
+        ->assertScript('window.pointed.chrome', 'under');
+});
