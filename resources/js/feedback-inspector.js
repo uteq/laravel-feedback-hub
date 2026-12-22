@@ -5,9 +5,12 @@ window.FeedbackHubInspector = {
     highlightOverlay: null,
     interactionBlocker: null,
     instructionBanner: null,
+    // A page can act before the click: Livewire's wire:navigate opens a link on mousedown and mouseup.
+    pressEvents: ['pointerdown', 'mousedown', 'pointerup', 'mouseup'],
     boundHandleEscape: null,
     boundHandleDocumentClick: null,
     boundHandlePointerMove: null,
+    boundHandlePress: null,
     originalFetch: null,
     originalConsoleError: null,
     originalBodyCursor: null,
@@ -18,6 +21,7 @@ window.FeedbackHubInspector = {
         this.boundHandleEscape = this.handleEscape.bind(this);
         this.boundHandleDocumentClick = this.handleDocumentClick.bind(this);
         this.boundHandlePointerMove = this.handlePointerMove.bind(this);
+        this.boundHandlePress = this.handlePress.bind(this);
         this.createOverlay();
         this.createInteractionBlocker();
         this.createInstructionBanner();
@@ -54,6 +58,7 @@ window.FeedbackHubInspector = {
         document.addEventListener('keydown', this.boundHandleEscape);
         document.addEventListener('click', this.boundHandleDocumentClick, true);
         document.addEventListener('mousemove', this.boundHandlePointerMove, true);
+        this.pressEvents.forEach((name) => window.addEventListener(name, this.boundHandlePress, true));
     },
 
     deactivate() {
@@ -65,6 +70,7 @@ window.FeedbackHubInspector = {
         document.removeEventListener('keydown', this.boundHandleEscape);
         document.removeEventListener('click', this.boundHandleDocumentClick, true);
         document.removeEventListener('mousemove', this.boundHandlePointerMove, true);
+        this.pressEvents.forEach((name) => window.removeEventListener(name, this.boundHandlePress, true));
     },
 
     createInstructionBanner() {
@@ -133,6 +139,13 @@ window.FeedbackHubInspector = {
         if (element === this.instructionBanner || this.instructionBanner?.contains(element)) return null;
 
         return element;
+    },
+
+    handlePress(event) {
+        if (!this.active) return;
+
+        event.preventDefault();
+        event.stopImmediatePropagation();
     },
 
     handleDocumentClick(event) {

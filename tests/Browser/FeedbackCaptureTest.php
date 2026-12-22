@@ -191,3 +191,27 @@ it('returns the placeholder when the screenshot module cannot load or never fini
         ->assertScript('window.displayMediaCalls', 0)
         ->assertScript('window.FeedbackHubInspector.highlightOverlay.style.display', 'none');
 })->with(['missing', 'hanging']);
+
+it('does not press the link or button you point at', function (): void {
+    $page = feedbackPage('normal');
+    $page->assertScript('!!window.FeedbackHubInspector?.highlightOverlay');
+    $page->script(<<<'JS'
+        window.pressed = [];
+        const link = document.createElement('a');
+        link.id = 'press-target'; link.href = '/_fh/blank'; link.textContent = 'Een link in de pagina';
+        // The way wire:navigate opens a link: on the press, before any click.
+        ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(name => link.addEventListener(name, () => window.pressed.push(name)));
+        document.querySelector('#capture-target').after(link);
+        window.captureStart = performance.now();
+        JS);
+    $page->click('button[aria-label="Feedback geven"]')
+        ->assertScript('window.FeedbackHubInspector.active')
+        ->click('#press-target')
+        ->assertScript('!!window.captured')
+        ->assertScript('window.pressed.length', 0)
+        ->assertScript('window.location.pathname.startsWith("/_fh/page")');
+
+    // Picking is over: the page gets its presses back.
+    $page->script('document.querySelector("#press-target").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))');
+    $page->assertScript('window.pressed.join()', 'mousedown');
+});
