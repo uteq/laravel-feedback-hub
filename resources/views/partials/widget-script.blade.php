@@ -325,19 +325,17 @@
                 this.startRecording();
             },
 
+            recordingFailed(reason = 'Er is geen nieuwe opname begonnen.') {
+                this.error = this.videoUrl ? `${reason} Je vorige opname staat er nog.` : this.recordingUnavailableMessage;
+                this.openModal();
+            },
+
             async startRecording() {
                 if (this.recording || !this.canRecordVideo()) return;
 
                 this.error = '';
-                if (this.followUpUrl) {
-                    this.pageContext = null;
-                    this.sessionData = null;
-                    this.screenshot = null;
-                    this.elementSelector = null;
-                    this.elementRect = null;
-                    this.formState = null;
-                }
-                this.removeVideo();
+                // An earlier recording, and what belongs to it, stays until there is a new one.
+                this.$refs.video?.pause();
                 this.closeModal();
 
                 let display;
@@ -352,8 +350,7 @@
                         monitorTypeSurfaces: 'exclude',
                     });
                 } catch (error) {
-                    this.error = this.recordingUnavailableMessage;
-                    this.openModal();
+                    this.recordingFailed();
                     return;
                 }
 
@@ -377,10 +374,11 @@
                 let recorder;
                 try {
                     recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 800000, audioBitsPerSecond: 64000 });
+                    // Refused as well when sharing already stopped during the question about the microphone.
+                    recorder.start(1000);
                 } catch (error) {
                     this.stopStreams();
-                    this.error = this.recordingUnavailableMessage;
-                    this.openModal();
+                    this.recordingFailed();
                     return;
                 }
 
@@ -397,10 +395,10 @@
                 media.leaveGuard = (event) => { event.preventDefault(); event.returnValue = ''; };
                 window.addEventListener('beforeunload', media.leaveGuard);
 
+                media.earlier = { recordingSeconds: this.recordingSeconds, activity: this.activity };
                 this.recordingSeconds = 0;
                 this.recording = true;
                 this.startActivity();
-                recorder.start(1000);
                 media.timer = setInterval(() => {
                     this.recordingSeconds++;
                     if (this.recordingSeconds >= this.videoMaxSeconds) this.stopRecording();
@@ -486,14 +484,23 @@
                 }
 
                 const blob = new Blob(chunks, { type: String(type).split(';')[0] || 'video/webm' });
-                if (blob.size > 0) {
-                    media.video = blob;
-                    this.videoUrl = URL.createObjectURL(blob);
-                    this.collectPageContext();
-                } else {
-                    this.error = this.recordingUnavailableMessage;
+                if (!blob.size) {
+                    Object.assign(this, media.earlier);
+                    this.recordingFailed('De nieuwe opname is niet gelukt.');
+                    return;
                 }
 
+                this.removeVideo();
+                media.video = blob;
+                this.videoUrl = URL.createObjectURL(blob);
+                if (this.followUpUrl) {
+                    this.sessionData = null;
+                    this.screenshot = null;
+                    this.elementSelector = null;
+                    this.elementRect = null;
+                    this.formState = null;
+                }
+                this.collectPageContext();
                 this.openModal();
             },
 
