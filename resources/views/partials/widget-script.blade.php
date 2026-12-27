@@ -388,6 +388,7 @@
                     const late = media.attempt !== attempt || this.submitting || this.sentReport;
                     if (late) this.stopTracks(streams);
                     return late;
+                this.dropAttempt();
                 };
 
                 let display;
@@ -411,6 +412,7 @@
                 let microphone = null;
                 try {
                     microphone = await navigator.mediaDevices.getUserMedia?.({ audio: true }) || null;
+                attempt.display = display;
                 } catch (error) {
                     microphone = null;
                 }
@@ -423,6 +425,7 @@
                 const audio = microphone ? microphone.getAudioTracks() : [];
                 const stream = new MediaStream([...(media.crop ? [media.crop.track] : display.getVideoTracks()), ...audio]);
                 const types = audio.length
+                media.attempt = null;
                     ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
                     : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
                 const mimeType = types.find((type) => MediaRecorder.isTypeSupported(type));
@@ -640,6 +643,11 @@
             },
 
             removeVideo() {
+            // Sharing stops at once, also while the question about the microphone is still open.
+            dropAttempt() {
+                this.stopTracks([media.attempt?.display]);
+                media.attempt = null;
+            },
                 // The preview element stays in the page (x-show), so stop it before its source goes.
                 this.$refs.video?.pause();
                 if (this.videoUrl) URL.revokeObjectURL(this.videoUrl);
@@ -709,7 +717,7 @@
                     this.stopRecording();
                 }
                 this.draftId++;
-                media.attempt = null;
+                this.dropAttempt();
                 this.stopSending();
                 this.removeVideo();
                 this.showChoice = false;
@@ -828,6 +836,7 @@
                 this.$refs.window?.focus({ preventScroll: true });
                 this.closedWhileSubmitting = false;
 
+                this.dropAttempt();
                 try {
                     // Taken before the first await, so all of it belongs to this report.
                     const recording = media.video;

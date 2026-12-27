@@ -382,6 +382,34 @@ it('never records for another report than the one that asked', function (string 
         ->assertScript('window.displayStream.getTracks().every(track => track.readyState === "ended")');
 })->with(['getDisplayMedia', 'getUserMedia'])->with(['allow', 'refuse']);
 
+it('stops sharing the screen as soon as the report is cancelled or asks again', function (string $how): void {
+    $page = recordAgainPage('getUserMedia');
+    $page->script('window.shared = window.displayStream');
+    $page->assertScript("window.shared.getTracks().every(track => track.readyState === 'live')");
+    $page->click('button[aria-label="Feedback geven"]');
+
+    $page->click($how === 'cancelled' ? '.fh-footer .fh-secondary' : 'button:has-text("Opnieuw opnemen")')
+        ->assertNotPresent('.fh-modal:visible');
+
+    // The question about the microphone is still open.
+    $page->assertScript("window.shared.getTracks().every(track => track.readyState === 'ended')");
+})->with(['cancelled', 'asked again']);
+
+it('keeps the focus on the window while a video is on its way', function (): void {
+    $page = videoFeedbackPage();
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video')
+        ->fill('#feedback-hub-title', 'Zo gaat het mis');
+    $page->script('window.fetch = () => new Promise(() => {}); null');
+    $page->click('.fh-footer .fh-primary')->assertScript("document.activeElement.matches('.fh-modal')");
+
+    foreach (range(1, 3) as $ignored) {
+        $page->withKeyDown('Tab', fn () => null);
+        $page->assertScript('document.activeElement.className', 'fh-modal');
+    }
+});
+
 it('sends the page where the new recording ends', function (): void {
     $page = videoFeedbackPage();
     $page->script("window.FeedbackHubInspector = { getSelector: () => '#x', redactText: value => value, collectContext: () => ({ url: location.href }), collectFormState: () => ({ page: location.pathname }) }; null");
