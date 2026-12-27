@@ -273,6 +273,179 @@ it('offers to record again from the review', function (): void {
         ->assertScript('window.mediaCalls.display', 2);
 });
 
+it('keeps what belongs to the earlier recording when a new one fails, and leaks no recording', function (string $media, string $how): void {
+    $page = videoFeedbackPage($media);
+    $page->script(<<<'JS'
+        window.addresses = new Set();
+        const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+        URL.createObjectURL = blob => { const url = create(blob); window.addresses.add(url); return url; };
+        URL.revokeObjectURL = url => { window.addresses.delete(url); revoke(url); };
+        window.widget = () => Alpine.$data(document.querySelector('[data-feedback-hub-widget]'));
+        window.belongings = () => JSON.stringify([widget().videoUrl, widget().recordingSeconds, widget().activity, widget().sessionData, widget().pageContext, widget().elementSelector]);
+        window.FeedbackHubInspector = { getSelector: () => '#x', redactText: value => value, collectContext: () => ({ url: location.href, at: performance.now() }) };
+        JS);
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video');
+    $page->script('window.before = window.belongings()');
+
+    if ($how === 'refused') {
+        $page->script("navigator.mediaDevices.getDisplayMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError')); null");
+        $page->click('button:has-text("Opnieuw opnemen")')
+            ->assertSee('Er is geen nieuwe opname begonnen. Je vorige opname staat er nog.');
+    } else {
+        if ($how === 'empty') {
+            $page->script("Object.defineProperty(MediaRecorder.prototype, 'ondataavailable', { configurable: true, set() {} })");
+        }
+        $page->click('button:has-text("Opnieuw opnemen")')->assertVisible('[data-feedback-hub-recording]');
+        $page->script("history.pushState({}, '', '/_fhv/again'); new Promise(resolve => setTimeout(resolve, 900))");
+        $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video');
+    }
+    if ($how === 'empty') {
+        $page->assertSee('De nieuwe opname is niet gelukt. Je vorige opname staat er nog.');
+    }
+
+    $page->assertScript('window.belongings() === window.before', $how !== 'succeeds')
+        ->assertDontSee('Niet verstuurd')
+        ->assertScript('window.addresses.size === 1 && window.addresses.has(widget().videoUrl)');
+})->with(['canvas', 'follow'])->with(['refused', 'empty', 'succeeds']);
+
+it('comes back with the earlier recording when sharing stops during the microphone question', function (): void {
+    $page = videoFeedbackPage();
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video');
+    $page->script(<<<'JS'
+        navigator.mediaDevices.getUserMedia = () => {
+            window.displayStream.getTracks().forEach(track => track.stop());
+            return Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+        };
+        null; // Playwright would call a function that comes last.
+        JS);
+
+    $page->click('button:has-text("Opnieuw opnemen")')
+        ->assertSee('Je vorige opname staat er nog.')
+        ->assertVisible('.fh-modal video')
+        ->assertNotPresent('[data-feedback-hub-recording]:visible');
+});
+
+/** A page with a first recording and a title, on which "Opnieuw opnemen" waits for window.allow() or window.refuse(). */
+function recordAgainPage(string $question): mixed
+{
+    $page = videoFeedbackPage();
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video');
+    $page->fill('#feedback-hub-title', 'Eerste melding');
+    $page->script(<<<JS
+        window.widget = () => Alpine.\$data(document.querySelector('[data-feedback-hub-widget]'));
+        window.firstRecording = widget().videoUrl;
+        const ask = navigator.mediaDevices.{$question};
+        navigator.mediaDevices.{$question} = () => new Promise((resolve, reject) => {
+            window.refuse = () => reject(new DOMException('Permission denied', 'NotAllowedError'));
+            window.allow = () => resolve('{$question}' === 'getDisplayMedia' ? ask() : null);
+        });
+        null; // Playwright would call a function that comes last.
+        JS);
+    $page->click('button:has-text("Opnieuw opnemen")')->assertScript('typeof window.allow', 'function')
+        ->assertNotPresent('.fh-modal:visible');
+
+    return $page;
+}
+
+it('keeps the report when the feedback button is pressed during the question of the browser', function (string $question): void {
+    $page = recordAgainPage($question);
+
+    $page->click('button[aria-label="Feedback geven"]')->assertVisible('.fh-modal')
+        ->assertValue('#feedback-hub-title', 'Eerste melding')
+        ->assertScript('widget().videoUrl === window.firstRecording');
+
+    // It is still the same report, so the answer still counts.
+    $page->script('window.allow()');
+    $page->assertVisible('[data-feedback-hub-recording]')->assertNotPresent('.fh-modal:visible');
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video')
+        ->assertValue('#feedback-hub-title', 'Eerste melding')
+        ->assertScript('widget().videoUrl !== window.firstRecording');
+})->with(['getDisplayMedia', 'getUserMedia']);
+
+it('never records for another report than the one that asked', function (string $question, string $answer): void {
+    $page = recordAgainPage($question);
+    $page->click('button[aria-label="Feedback geven"]')->click('.fh-footer .fh-secondary')->assertNotPresent('.fh-modal:visible');
+    $page->click('button[aria-label="Feedback geven"]')->click('button:has-text("Schermafbeelding")')
+        ->fill('#feedback-hub-title', 'Tweede melding');
+
+    $page->script("window.{$answer}(); new Promise(resolve => setTimeout(resolve, 300))");
+
+    $page->assertScript('widget().recording || !!widget().videoUrl || !!widget().error', false)
+        ->assertScript('widget().showModal && widget().title', 'Tweede melding')
+        ->assertScript('window.displayStream.getTracks().every(track => track.readyState === "ended")');
+})->with(['getDisplayMedia', 'getUserMedia'])->with(['allow', 'refuse']);
+
+it('stops sharing the screen as soon as the report is cancelled or asks again', function (string $how): void {
+    $page = recordAgainPage('getUserMedia');
+    $page->script('window.shared = window.displayStream');
+    $page->assertScript("window.shared.getTracks().every(track => track.readyState === 'live')");
+    $page->click('button[aria-label="Feedback geven"]');
+
+    $page->click($how === 'cancelled' ? '.fh-footer .fh-secondary' : 'button:has-text("Opnieuw opnemen")')
+        ->assertNotPresent('.fh-modal:visible');
+
+    // The question about the microphone is still open.
+    $page->assertScript("window.shared.getTracks().every(track => track.readyState === 'ended')");
+})->with(['cancelled', 'asked again']);
+
+it('keeps the focus on the window while a video is on its way', function (): void {
+    $page = videoFeedbackPage();
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video')
+        ->fill('#feedback-hub-title', 'Zo gaat het mis');
+    $page->script('window.fetch = () => new Promise(() => {}); null');
+    $page->click('.fh-footer .fh-primary')->assertScript("document.activeElement.matches('.fh-modal')");
+
+    foreach (range(1, 3) as $ignored) {
+        $page->withKeyDown('Tab', fn () => null);
+        $page->assertScript('document.activeElement.className', 'fh-modal');
+    }
+});
+
+it('sends the page where the new recording ends', function (): void {
+    $page = videoFeedbackPage();
+    $page->script("window.FeedbackHubInspector = { getSelector: () => '#x', redactText: value => value, collectContext: () => ({ url: location.href }), collectFormState: () => ({ page: location.pathname }) }; null");
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->click('button:has-text("Opnieuw opnemen")')
+        ->assertVisible('[data-feedback-hub-recording]');
+    $page->script("history.pushState({}, '', '/_fhv/again'); new Promise(resolve => setTimeout(resolve, 600))");
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->fill('#feedback-hub-title', 'Zo gaat het mis');
+    $page->script("history.pushState({}, '', '/_fhv/later')");
+    $page->click('.fh-footer .fh-primary')->assertNotPresent('.fh-modal:visible');
+
+    $report = FeedbackReport::query()->sole();
+    expect(parse_url($report->session_data['url'], PHP_URL_PATH))->toBe('/_fhv/again')
+        ->and($report->form_state)->toBe(['page' => '/_fhv/again'])
+        ->and(parse_url($report->page_url, PHP_URL_PATH))->toBe('/_fhv/again');
+});
+
+it('tells that a piece of video got no answer and is tried again', function (): void {
+    $page = videoFeedbackPage();
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 1200))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video');
+    $page->script('window.failChunks = 1; Alpine.$data(document.querySelector("[data-feedback-hub-widget]")).slowNoticeMs = 1');
+    $page->fill('#feedback-hub-title', 'Lang proces')->click('.fh-footer .fh-primary')
+        ->assertScript("document.querySelector('[data-feedback-hub-submit-label]').textContent", 'Er is nog geen antwoord. We proberen het opnieuw.')
+        // One explanation at a time: the note about a long wait stays away meanwhile.
+        ->assertScript("[...document.querySelectorAll('.fh-modal > [role=status]')].some(el => el.checkVisibility())", false)
+        ->assertScript("[...document.querySelectorAll('.fh-video-actions button')].every(button => button.matches(':disabled'))")
+        ->assertNotPresent('.fh-modal:visible');
+
+    // Once a piece arrives the progress is back.
+    $page->assertScript('/^Video versturen \\d+%$/.test(window.chunkProgress.at(-1))');
+    expect(FeedbackReport::query()->sole()->video_size)->toBeGreaterThan(1024);
+});
+
 /** Size and two pixel colours (corner and centre) of a frame of the recording in the review. */
 function recordedFrame(mixed $page): array
 {
@@ -341,6 +514,24 @@ it('retries a failed piece and shows how far sending is', function (): void {
     $report = FeedbackReport::query()->sole();
     expect($report->video_size)->toBeGreaterThan(1024);
     Storage::disk('local')->assertExists($report->video_path);
+});
+
+it('keeps the address and title of the picture in the follow-up window', function (): void {
+    $page = videoFeedbackPage('follow');
+    $page->script(<<<'JS'
+        document.title = 'A later page';
+        window.dispatchEvent(new CustomEvent('feedback-hub-captured', { detail: {
+            title: 'The page pointed at',
+            sessionData: { url: 'https://app.example.test/pointed-at', viewport: { width: 800, height: 600 } },
+        } }));
+        window.widget = document.querySelector('[data-feedback-hub-widget]')._x_dataStack[0];
+        null;
+        JS);
+
+    $page->assertScript('window.widget.pageContext.url', 'https://app.example.test/pointed-at')
+        ->assertScript('window.widget.pageContext.title', 'The page pointed at')
+        ->assertScript('window.widget.pageContext.viewport.width', 800)
+        ->assertScript('window.widget.sessionData.title', 'The page pointed at');
 });
 
 it('can submit video only through the opt-in follow-up window with activity', function (): void {

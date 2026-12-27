@@ -24,7 +24,7 @@
     <script>
         window.FeedbackHubWidget = (config) => {
         // Native media objects stay outside Alpine's reactive proxy: a proxied MediaRecorder or Blob breaks.
-        const media = { recorder: null, streams: [], chunks: [], timer: null, video: null, discard: false, leaveGuard: null, crop: null };
+        const media = { recorder: null, streams: [], chunks: [], timer: null, video: null, discard: false, crop: null };
         const video = config.video || {};
 
         return {
@@ -57,6 +57,7 @@
                         anchor?.focus({ preventScroll: true });
                     }
                 });
+                this.leaveGuard = Alpine.effect(() => this.guardLeaving(this.recording || (!this.followUpUrl && this.showModal && (this.submitting || this.hasInput()))));
                 this.onNavigate();
                 this.onUpdate = event => this.updateProps(event.detail || {});
                 document.addEventListener('livewire:navigated', this.onNavigate);
@@ -66,6 +67,8 @@
                 document.removeEventListener('livewire:navigated', this.onNavigate);
                 window.removeEventListener('feedback-hub:update', this.onUpdate);
                 this.stopActivity?.();
+                Alpine.release(this.leaveGuard);
+                this.guardLeaving(false);
                 media.shotObserver?.disconnect();
             },
             updateProps(props) {
@@ -104,6 +107,12 @@
             intent: { goal: '', expected: '', actual: '' },
             showModal: false,
             submitting: false,
+            // Every request gives up after this long, also while its answer is being read.
+            requestTimeoutMs: 120000,
+            slowNoticeMs: 15000,
+            slow: false,
+            // Tells one report from the next: reset() starts a new one.
+            draftId: 0,
             error: '',
             type: 'bug',
             title: '',
@@ -123,6 +132,7 @@
             recording: false,
             recordingSeconds: 0,
             uploadProgress: null,
+            uploadRetrying: false,
             videoUrl: null,
 
             openModal() {
@@ -132,7 +142,38 @@
                 if (this.followUpUrl && !this.sentReport) {
                     requestAnimationFrame(() => document.getElementById('feedback-hub-description')?.focus({ preventScroll: true }));
                 }
+                this.focusWindow();
             },
+
+            focusWindow() {
+                // Alpine shows the window a frame later; until then nothing takes focus.
+                this.$nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const modal = this.$refs.window;
+                    if (!modal || modal.contains(document.activeElement)) return;
+                    // On touch the keyboard would jump up.
+                    const field = !this.submitting && !matchMedia('(pointer: coarse)').matches && modal.querySelector('#feedback-hub-title, #feedback-hub-chat-input');
+                    (field || modal).focus({ preventScroll: true });
+                })));
+            },
+            // Tab goes round in the window: a link behind it would cost the typed text.
+            keepFocus(event) {
+                if (!this.showModal) return;
+                const modal = this.$refs.window;
+                const stops = this.submitting ? [] : [...modal.querySelectorAll('button, input, textarea, video')].filter((stop) => !stop.matches(':disabled') && stop.getClientRects().length);
+                const at = stops.indexOf(document.activeElement);
+                if (at !== -1 && at !== (event.shiftKey ? 0 : stops.length - 1)) return;
+                event.preventDefault();
+                (stops.at(event.shiftKey ? -1 : 0) || modal).focus();
+            },
+            // A shortcut of the site would open something unseen behind the window; those of the browser still work.
+            keepShortcuts(event) {
+                if (this.showModal && (event.ctrlKey || event.metaKey || event.altKey) && this.$refs.window.contains(event.target)) event.stopImmediatePropagation();
+            },
+            // For a real page load. A standing listener would switch off the browser's fast Back.
+            guardLeaving(needed) {
+                window[needed ? 'addEventListener' : 'removeEventListener']('beforeunload', this.warnLeaving);
+            },
+            warnLeaving(event) { event.preventDefault(); event.returnValue = ''; },
 
             closeModal() {
                 this.showModal = false;
@@ -159,7 +200,8 @@
             },
             start() {
                 this.positionMobileMenu();
-                if (this.submitting) { this.openModal(); return; }
+                // What is typed or recorded stays, also during startRecording().
+                if (this.submitting || (!this.followUpUrl && this.hasInput())) return this.recording || this.openModal();
                 this.undoDraft = null;
                 media.draft = null;
                 if (this.followUpUrl && !this.sentReport && this.hasDraft()) {
@@ -198,6 +240,17 @@
             removeScreenshot() {
                 this.screenshot = null;
                 this.elementRect = null;
+            },
+
+            // Escape and a click outside close the plain window only when that loses nothing.
+            dismiss() {
+                if (!this.followUpUrl && (this.submitting || this.hasInput())) return;
+                this.close();
+            },
+            // The automatic screenshot does not count.
+            hasInput() {
+                return Boolean(this.title.trim() || this.description.trim() || this.chatInput.trim() || this.videoUrl
+                    || this.chatMessages.some((message) => message.role === 'user'));
             },
 
             close() {
@@ -243,13 +296,9 @@
                     return this.redactText(el?.getAttribute('aria-label') || el?.labels?.[0]?.textContent || el?.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60);
                 } catch (_) { return ''; }
             },
-            capturePageContext() {
-                const elementLabel = this.selectedLabel();
-                this.pageContext = {
-                    url: this.currentUrl(), title: document.title,
-                    label: [this.contextLabel || document.title, elementLabel].filter(Boolean).join(' · '),
-                    viewport: { width: window.innerWidth, height: window.innerHeight },
-                };
+            capturePageContext({ url = this.currentUrl(), title = document.title, viewport = { width: innerWidth, height: innerHeight } } = {}) {
+                const label = [this.contextLabel || title, this.selectedLabel()].filter(Boolean).join(' · ');
+                this.pageContext = { url, title, label, viewport };
             },
             contextText() {
                 return this.pageContext?.label || [this.contextLabel || document.title, this.selectedLabel()].filter(Boolean).join(' · ');
@@ -285,7 +334,7 @@
                 this.networkRequests = detail.networkRequests || [];
                 this.formState = detail.formState || null;
                 if (this.followUpUrl) {
-                    this.capturePageContext();
+                    this.capturePageContext({ ...detail.sessionData, title: detail.title });
                     this.sessionData = { ...(this.sessionData || this.collectSessionData()), title: this.pageContext.title };
                 }
                 this.openModal();
@@ -325,20 +374,27 @@
                 this.startRecording();
             },
 
+            recordingFailed(reason = 'Er is geen nieuwe opname begonnen.') {
+                this.error = this.videoUrl ? `${reason} Je vorige opname staat er nog.` : this.recordingUnavailableMessage;
+                this.openModal();
+            },
+
             async startRecording() {
                 if (this.recording || !this.canRecordVideo()) return;
 
                 this.error = '';
-                if (this.followUpUrl) {
-                    this.pageContext = null;
-                    this.sessionData = null;
-                    this.screenshot = null;
-                    this.elementSelector = null;
-                    this.elementRect = null;
-                    this.formState = null;
-                }
-                this.removeVideo();
+                // An earlier recording, and what belongs to it, stays until there is a new one.
+                this.$refs.video?.pause();
                 this.closeModal();
+
+                // A late answer to the browser's questions only counts for the report that asked.
+                this.dropAttempt();
+                const attempt = media.attempt = {};
+                const tooLate = (...streams) => {
+                    const late = media.attempt !== attempt || this.submitting || this.sentReport;
+                    if (late) this.stopTracks(streams);
+                    return late;
+                };
 
                 let display;
                 try {
@@ -352,10 +408,11 @@
                         monitorTypeSurfaces: 'exclude',
                     });
                 } catch (error) {
-                    this.error = this.recordingUnavailableMessage;
-                    this.openModal();
+                    if (!tooLate()) this.recordingFailed();
                     return;
                 }
+                if (tooLate(display)) return;
+                attempt.display = display;
 
                 // The voice is optional: without a microphone (or permission) the recording simply has no sound.
                 let microphone = null;
@@ -365,8 +422,12 @@
                     microphone = null;
                 }
 
+                const crop = await this.cropToPage(display);
+                if (tooLate(display, microphone)) { crop?.stop(); return; }
+                if (this.showModal) this.closeModal();
+                media.attempt = null;
                 media.streams = [display, microphone].filter(Boolean);
-                media.crop = await this.cropToPage(display);
+                media.crop = crop;
                 const audio = microphone ? microphone.getAudioTracks() : [];
                 const stream = new MediaStream([...(media.crop ? [media.crop.track] : display.getVideoTracks()), ...audio]);
                 const types = audio.length
@@ -377,10 +438,11 @@
                 let recorder;
                 try {
                     recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 800000, audioBitsPerSecond: 64000 });
+                    // Throws when sharing already stopped.
+                    recorder.start(1000);
                 } catch (error) {
                     this.stopStreams();
-                    this.error = this.recordingUnavailableMessage;
-                    this.openModal();
+                    this.recordingFailed();
                     return;
                 }
 
@@ -393,14 +455,10 @@
                 // "Stop sharing" in the browser bar ends the video track; treat it as pressing Stop.
                 display.getVideoTracks().forEach((track) => track.addEventListener('ended', () => this.stopRecording(), { once: true }));
 
-                // The widget survives wire:navigate (x-persist); a real page load would end the recording, so warn first.
-                media.leaveGuard = (event) => { event.preventDefault(); event.returnValue = ''; };
-                window.addEventListener('beforeunload', media.leaveGuard);
-
+                media.earlier = { recordingSeconds: this.recordingSeconds, activity: this.activity };
                 this.recordingSeconds = 0;
                 this.recording = true;
                 this.startActivity();
-                recorder.start(1000);
                 media.timer = setInterval(() => {
                     this.recordingSeconds++;
                     if (this.recordingSeconds >= this.videoMaxSeconds) this.stopRecording();
@@ -469,8 +527,6 @@
             finishRecording(type) {
                 clearInterval(media.timer);
                 media.timer = null;
-                if (media.leaveGuard) window.removeEventListener('beforeunload', media.leaveGuard);
-                media.leaveGuard = null;
                 media.recorder = null;
                 this.stopStreams();
                 this.stopActivity?.();
@@ -486,14 +542,17 @@
                 }
 
                 const blob = new Blob(chunks, { type: String(type).split(';')[0] || 'video/webm' });
-                if (blob.size > 0) {
-                    media.video = blob;
-                    this.videoUrl = URL.createObjectURL(blob);
-                    this.collectPageContext();
-                } else {
-                    this.error = this.recordingUnavailableMessage;
+                if (!blob.size) {
+                    Object.assign(this, media.earlier);
+                    this.recordingFailed('De nieuwe opname is niet gelukt.');
+                    return;
                 }
 
+                this.removeVideo();
+                media.video = blob;
+                this.videoUrl = URL.createObjectURL(blob);
+                Object.assign(this, { sessionData: null, screenshot: null, elementSelector: null, elementRect: null, formState: null });
+                this.collectPageContext();
                 this.openModal();
             },
 
@@ -581,8 +640,16 @@
             stopStreams() {
                 media.crop?.stop();
                 media.crop = null;
-                media.streams.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
+                this.stopTracks(media.streams);
                 media.streams = [];
+            },
+            // Sharing stops at once, also while the question about the microphone is still open.
+            dropAttempt() {
+                this.stopTracks([media.attempt?.display]);
+                media.attempt = null;
+            },
+            stopTracks(streams) {
+                streams.forEach((stream) => stream?.getTracks().forEach((track) => track.stop()));
             },
 
             removeVideo() {
@@ -594,13 +661,15 @@
             },
 
             // Sends the recording in pieces that stay under the usual upload limits; returns the upload id.
-            async uploadVideo() {
-                const blob = media.video;
+            async uploadVideo(blob, isCurrent) {
                 let upload = null;
                 let offset = 0;
                 let conflicts = 0;
                 let failures = 0;
-                this.uploadProgress = 0;
+                const show = (progress, retrying) => {
+                    if (isCurrent()) Object.assign(this, { uploadProgress: progress, uploadRetrying: retrying });
+                };
+                show(0, false);
 
                 while (offset < blob.size) {
                     const url = new URL(this.videoChunkEndpoint, window.location.href);
@@ -609,20 +678,20 @@
 
                     // A long recording is hundreds of pieces: a network hiccup or a busy server retries the piece, not the video.
                     let response;
+                    let data;
                     try {
-                        response = await this.post(url.toString(), blob.slice(offset, offset + this.videoChunkBytes), { 'Content-Type': 'application/octet-stream' });
+                        response = await this.post(url.toString(), blob.slice(offset, offset + this.videoChunkBytes), { 'Content-Type': 'application/octet-stream' }, Math.min(60000, this.requestTimeoutMs));
+                        data = await this.readJson(response);
                     } catch (error) {
                         response = null;
                     }
                     if ((!response || response.status >= 500 || response.status === 429) && failures++ < 5) {
+                        show(this.uploadProgress, true);
                         await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 500 * 2 ** failures)));
                         continue;
                     }
-                    if (!response) throw new Error('De video kon niet worden verstuurd. Probeer het opnieuw, of verwijder de video.');
-
-                    const data = await response.json().catch(() => ({}));
-
-                    if (this.sessionEnded(response)) throw new Error(this.sessionMessage);
+                    if (!response) throw this.failure(this.noConnectionMessage);
+                    if (this.sessionEnded(response)) throw this.failure(this.sessionMessage);
 
                     // The server tells where the upload stands; continue from there (a retried piece is not added twice).
                     if (response.status === 409 && Number.isInteger(data.offset) && conflicts++ < 3) {
@@ -631,8 +700,8 @@
                         continue;
                     }
 
-                    if (!response.ok) {
-                        throw new Error(response.status === 413
+                    if (!response.ok || !data.upload) {
+                        throw this.failure(response.status === 413
                             ? 'De video is te groot. Neem een kortere video op, of verwijder hem.'
                             : 'De video kon niet worden verstuurd. Probeer het opnieuw, of verwijder de video.');
                     }
@@ -641,7 +710,7 @@
                     offset = data.offset;
                     failures = 0;
                     conflicts = 0;
-                    this.uploadProgress = Math.min(100, Math.round((offset / blob.size) * 100));
+                    show(Math.min(100, Math.round((offset / blob.size) * 100)), false);
                 }
 
                 return upload;
@@ -652,6 +721,9 @@
                     media.discard = true;
                     this.stopRecording();
                 }
+                this.draftId++;
+                this.dropAttempt();
+                this.stopSending();
                 this.removeVideo();
                 this.showChoice = false;
                 this.undoDraft = null;
@@ -712,7 +784,7 @@
                         network_requests: this.networkRequests,
                     }));
 
-                    const data = await response.json().catch(() => ({}));
+                    const data = await this.readJson(response);
 
                     if (this.chatMessages !== messages) return;
 
@@ -759,19 +831,26 @@
                     this.title = this.description.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Video-feedback';
                     this.type = 'bug';
                 }
-                if (!this.title || this.submitting || this.sentReport) return;
+                if (!this.title.trim() || this.submitting || this.sentReport) return;
 
+                const draft = this.draftId;
+                const isCurrent = () => this.draftId === draft;
                 this.error = '';
+                this.dropAttempt();
                 this.submitting = true;
+                const slowTimer = setTimeout(() => { if (isCurrent()) this.slow = true; }, this.slowNoticeMs);
+                this.$refs.window?.focus({ preventScroll: true });
                 this.closedWhileSubmitting = false;
 
                 try {
-                    const videoUpload = media.video ? await this.uploadVideo() : null;
+                    // Taken before the first await, so all of it belongs to this report.
+                    const recording = media.video;
                     const payload = this.redactPayload({
                         type: this.type,
                         title: this.title,
                         description: this.description,
-                        url: this.pageContext?.url || this.currentUrl(),
+                        // The page of the picture or recording, not the one navigated to since.
+                        url: this.pageContext?.url || this.sessionData?.url || this.currentUrl(),
                         element_selector: this.elementSelector,
                         element_rect: this.elementRect,
                         screenshot: this.screenshot,
@@ -782,33 +861,29 @@
                         intent: this.intent,
                         transcript: this.chatMessages,
                     });
-                    if (videoUpload) {
-                        payload.video_upload = videoUpload;
+                    if (recording) {
                         payload.activity = this.activity;
                         payload.recording_seconds = this.recordingSeconds;
+                        payload.video_upload = await this.uploadVideo(recording, isCurrent);
                     }
 
                     const response = await this.postJson(this.endpoint, payload);
+                    if (this.sessionEnded(response)) throw this.failure(this.sessionMessage);
 
-                    const data = await response.json().catch(() => ({}));
-                    if (this.sessionEnded(response)) {
-                        throw new Error(this.sessionMessage);
-                    }
-                    if (!response.ok) {
-                        throw new Error(data.message || 'Feedback kon niet worden verstuurd');
-                    }
+                    const data = await this.readJson(response);
+                    // Without id or reference something else answered, like the sign-in page of a network.
+                    if (!response.ok || !(data.id || data.reference)) throw this.failure(this.refusal(response, data));
 
                     // A host may take over the saved report before any follow-up request or panel.
                     if (!window.dispatchEvent(new CustomEvent('feedback-hub:submitted', {
                         detail: { reportId: data.id }, cancelable: true,
                     }))) {
-                        this.closeModal();
-                        this.reset();
+                        if (isCurrent()) this.finish();
                         return;
                     }
 
-                    if (this.followUpUrl) {
-                        this.sentVideo = Boolean(videoUpload);
+                    if (this.followUpUrl && isCurrent()) {
+                        this.sentVideo = Boolean(recording);
                         this.sentReport = data.id;
                         if (this.closedWhileSubmitting && !this.showModal) {
                             this.notify('Verstuurd. Terug te vinden bij Mijn feedback.', '', 'success');
@@ -817,15 +892,30 @@
                         this.loadFollowUp(data.id);
                         return;
                     }
-                    this.close();
+                    if (isCurrent()) this.finish();
                     this.notify('Feedback verzonden', data.reference ? `Referentie: ${data.reference}` : '', 'success');
                 } catch (error) {
-                    this.error = error.message || 'Probeer het opnieuw';
-                    this.notify('Er ging iets mis', this.error, 'danger');
+                    if (!isCurrent()) {
+                        this.notify('Er ging iets mis', 'Je vorige feedback is niet verstuurd.', 'danger');
+                        return;
+                    }
+                    this.error = `Niet verstuurd, je tekst staat er nog. ${error.reason || 'Probeer het opnieuw.'}`;
+                    // The plain window shows this itself, right above its buttons.
+                    if (this.followUpUrl || !this.showModal) this.notify('Er ging iets mis', this.error, 'danger');
+                    else this.$nextTick(() => this.$refs.send?.focus({ preventScroll: true }));
                 } finally {
-                    this.uploadProgress = null;
-                    this.submitting = false;
+                    clearTimeout(slowTimer);
+                    if (isCurrent()) this.stopSending();
                 }
+            },
+            stopSending() {
+                Object.assign(this, { submitting: false, slow: false, uploadProgress: null, uploadRetrying: false });
+            },
+
+            // Not through close(): a window of its own never sets showModal.
+            finish() {
+                this.closeModal();
+                this.reset();
             },
 
             async loadFollowUp(report) {
@@ -879,7 +969,22 @@
                 }, 250);
             },
 
-            sessionMessage: 'Je bent uitgelogd. Log opnieuw in, dan kun je verder waar je was.',
+            sessionMessage: 'Je bent uitgelogd. Laat dit venster open, log in een ander tabblad in en probeer het daarna hier opnieuw.',
+            noConnectionMessage: 'Er is geen verbinding.',
+
+            // Only such a reason is shown to a person; any other error gets a general text.
+            failure(reason) {
+                return Object.assign(new Error(reason), { reason });
+            },
+
+            // Why the server refused, without Laravel's untranslated validation text or a bare "Server Error".
+            refusal(response, data) {
+                const reason = response.status === 422 && (Object.values(data.errors || {}).flat()[0] || data.message);
+
+                return typeof reason === 'string' && reason && !/^(the |validation)/i.test(reason)
+                    ? reason
+                    : 'Er ging iets mis op de server. Probeer het straks opnieuw.';
+            },
 
             csrfToken() {
                 return document.querySelector('meta[name="csrf-token"]')?.content
@@ -899,16 +1004,16 @@
                 return this.post(url, JSON.stringify(payload), { 'Content-Type': 'application/json' });
             },
 
-            async post(url, body, headers) {
+            async post(url, body, headers, limit = this.requestTimeoutMs) {
                 // Never attach a session CSRF secret to an external endpoint.
-                if (new URL(url, location.href).origin !== location.origin) throw new Error('Feedback-adres moet op dezelfde website staan.');
-                const send = (token) => fetch(url, {
+                if (new URL(url, location.href).origin !== location.origin) throw this.failure('Feedback-adres moet op dezelfde website staan.');
+                const send = (token) => this.request(url, {
                     method: 'POST',
                     redirect: 'manual',
                     credentials: 'same-origin',
                     headers: { ...headers, 'X-CSRF-TOKEN': token, 'Accept': 'application/json' },
                     body,
-                });
+                }, limit);
 
                 const response = await send(this.csrfToken());
                 if (response.status !== 419) return response;
@@ -920,23 +1025,43 @@
 
             // Resolves to a fresh token only while the user is still signed in; null otherwise.
             async refreshCsrfToken() {
+                const response = await this.request(this.csrfEndpoint, {
+                    redirect: 'manual',
+                    credentials: 'same-origin',
+                    headers: { 'Accept': 'application/json' },
+                });
+                const token = response.ok ? (await this.readJson(response)).token : null;
+                if (!token) return null;
+
+                const meta = document.querySelector('meta[name="csrf-token"]');
+                if (meta) meta.content = token;
+
+                return token;
+            },
+
+            async request(url, options, limit = this.requestTimeoutMs) {
                 try {
-                    const response = await fetch(this.csrfEndpoint, {
-                        redirect: 'manual',
-                        credentials: 'same-origin',
-                        headers: { 'Accept': 'application/json' },
-                    });
-                    if (!response.ok) return null;
-
-                    const token = (await response.json()).token;
-                    if (!token) return null;
-
-                    const meta = document.querySelector('meta[name="csrf-token"]');
-                    if (meta) meta.content = token;
-
-                    return token;
+                    return await fetch(url, { ...options, signal: this.timeLimit(limit) });
                 } catch (error) {
-                    return null;
+                    throw this.failure(this.noConnectionMessage);
+                }
+            },
+
+            timeLimit(ms) {
+                if (window.AbortSignal?.timeout) return AbortSignal.timeout(ms);
+                const controller = window.AbortController && new AbortController();
+                setTimeout(() => controller?.abort(), ms);
+
+                return controller?.signal;
+            },
+
+            // An answer without JSON is an empty one; an answer that breaks off is no answer.
+            async readJson(response) {
+                try {
+                    return (await response.json()) || {};
+                } catch (error) {
+                    if (!response.body || error.name === 'SyntaxError') return {};
+                    throw this.failure(this.noConnectionMessage);
                 }
             },
 

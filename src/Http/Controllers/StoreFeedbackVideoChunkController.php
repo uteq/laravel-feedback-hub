@@ -16,6 +16,8 @@ use Uteq\FeedbackHub\Support\VideoUploads;
  */
 class StoreFeedbackVideoChunkController extends Controller
 {
+    use AnswersInvalidInputWithJson;
+
     public function __invoke(Request $request, VideoUploads $uploads): JsonResponse
     {
         abort_unless((bool) config('feedback-hub.enabled') && (bool) config('feedback-hub.video.enabled', true), 404);
