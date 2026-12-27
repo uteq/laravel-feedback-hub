@@ -200,7 +200,7 @@
             <button type="button" class="fh-stop" x-on:click="stopRecording">Stop</button>
         </div>
 
-        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="$event.detail > 1 || dismiss()" x-on:keydown.escape.window="dismiss" @unless($followUpUrl) x-on:keydown.tab.window="keepFocus" @endunless>
+        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="$event.detail > 1 || dismiss()" x-on:keydown.escape.window="dismiss" @unless($followUpUrl) x-on:keydown.tab.window="keepFocus" x-on:keydown.capture.window="keepShortcuts" x-on:keyup.capture.window="keepShortcuts" x-on:mousedown.self.prevent x-on:livewire:navigated.document="showModal && focusWindow()" @endunless>
             <section class="fh-modal" x-show="showModal" x-transition x-on:click.stop role="dialog" aria-modal="true" aria-labelledby="feedback-hub-heading" @unless($followUpUrl) x-ref="window" tabindex="-1" x-on:input="error = ''" @endunless>
                 <header class="fh-header">
                     <h2 id="feedback-hub-heading" class="fh-title">Feedback geven <span class="fh-muted" x-show="followUpState === 'question'" x-text="(questionIndex + 1) + '/' + followUpQuestions.length"></span></h2>

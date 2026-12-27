@@ -57,7 +57,7 @@
                         anchor?.focus({ preventScroll: true });
                     }
                 });
-                Alpine.effect(() => this.guardLeaving(this.recording || (!this.followUpUrl && this.showModal && (this.submitting || this.hasInput()))));
+                this.leaveGuard = Alpine.effect(() => this.guardLeaving(this.recording || (!this.followUpUrl && this.showModal && (this.submitting || this.hasInput()))));
                 this.onNavigate();
                 this.onUpdate = event => this.updateProps(event.detail || {});
                 document.addEventListener('livewire:navigated', this.onNavigate);
@@ -67,6 +67,7 @@
                 document.removeEventListener('livewire:navigated', this.onNavigate);
                 window.removeEventListener('feedback-hub:update', this.onUpdate);
                 this.stopActivity?.();
+                Alpine.release(this.leaveGuard);
                 this.guardLeaving(false);
                 media.shotObserver?.disconnect();
             },
@@ -150,7 +151,7 @@
                     const modal = this.$refs.window;
                     if (!modal || modal.contains(document.activeElement)) return;
                     // On touch the keyboard would jump up.
-                    const field = !matchMedia('(pointer: coarse)').matches && modal.querySelector('#feedback-hub-title, #feedback-hub-chat-input');
+                    const field = !this.submitting && !matchMedia('(pointer: coarse)').matches && modal.querySelector('#feedback-hub-title, #feedback-hub-chat-input');
                     (field || modal).focus({ preventScroll: true });
                 })));
             },
@@ -158,11 +159,15 @@
             keepFocus(event) {
                 if (!this.showModal) return;
                 const modal = this.$refs.window;
-                const stops = [...modal.querySelectorAll('button, input, textarea, video')].filter((stop) => !stop.matches(':disabled') && stop.getClientRects().length);
+                const stops = this.submitting ? [] : [...modal.querySelectorAll('button, input, textarea, video')].filter((stop) => !stop.matches(':disabled') && stop.getClientRects().length);
                 const at = stops.indexOf(document.activeElement);
                 if (at !== -1 && at !== (event.shiftKey ? 0 : stops.length - 1)) return;
                 event.preventDefault();
                 (stops.at(event.shiftKey ? -1 : 0) || modal).focus();
+            },
+            // A shortcut of the site would open something unseen behind the window; those of the browser still work.
+            keepShortcuts(event) {
+                if (this.showModal && (event.ctrlKey || event.metaKey || event.altKey) && this.$refs.window.contains(event.target)) event.stopImmediatePropagation();
             },
             // For a real page load. A standing listener would switch off the browser's fast Back.
             guardLeaving(needed) {
@@ -383,12 +388,12 @@
                 this.closeModal();
 
                 // A late answer to the browser's questions only counts for the report that asked.
+                this.dropAttempt();
                 const attempt = media.attempt = {};
                 const tooLate = (...streams) => {
                     const late = media.attempt !== attempt || this.submitting || this.sentReport;
                     if (late) this.stopTracks(streams);
                     return late;
-                this.dropAttempt();
                 };
 
                 let display;
@@ -407,12 +412,12 @@
                     return;
                 }
                 if (tooLate(display)) return;
+                attempt.display = display;
 
                 // The voice is optional: without a microphone (or permission) the recording simply has no sound.
                 let microphone = null;
                 try {
                     microphone = await navigator.mediaDevices.getUserMedia?.({ audio: true }) || null;
-                attempt.display = display;
                 } catch (error) {
                     microphone = null;
                 }
@@ -420,12 +425,12 @@
                 const crop = await this.cropToPage(display);
                 if (tooLate(display, microphone)) { crop?.stop(); return; }
                 if (this.showModal) this.closeModal();
+                media.attempt = null;
                 media.streams = [display, microphone].filter(Boolean);
                 media.crop = crop;
                 const audio = microphone ? microphone.getAudioTracks() : [];
                 const stream = new MediaStream([...(media.crop ? [media.crop.track] : display.getVideoTracks()), ...audio]);
                 const types = audio.length
-                media.attempt = null;
                     ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
                     : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
                 const mimeType = types.find((type) => MediaRecorder.isTypeSupported(type));
@@ -638,16 +643,16 @@
                 this.stopTracks(media.streams);
                 media.streams = [];
             },
-            stopTracks(streams) {
-                streams.forEach((stream) => stream?.getTracks().forEach((track) => track.stop()));
-            },
-
-            removeVideo() {
             // Sharing stops at once, also while the question about the microphone is still open.
             dropAttempt() {
                 this.stopTracks([media.attempt?.display]);
                 media.attempt = null;
             },
+            stopTracks(streams) {
+                streams.forEach((stream) => stream?.getTracks().forEach((track) => track.stop()));
+            },
+
+            removeVideo() {
                 // The preview element stays in the page (x-show), so stop it before its source goes.
                 this.$refs.video?.pause();
                 if (this.videoUrl) URL.revokeObjectURL(this.videoUrl);
@@ -831,12 +836,12 @@
                 const draft = this.draftId;
                 const isCurrent = () => this.draftId === draft;
                 this.error = '';
+                this.dropAttempt();
                 this.submitting = true;
                 const slowTimer = setTimeout(() => { if (isCurrent()) this.slow = true; }, this.slowNoticeMs);
                 this.$refs.window?.focus({ preventScroll: true });
                 this.closedWhileSubmitting = false;
 
-                this.dropAttempt();
                 try {
                     // Taken before the first await, so all of it belongs to this report.
                     const recording = media.video;

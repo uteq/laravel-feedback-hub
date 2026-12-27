@@ -98,8 +98,8 @@ it('keeps Tab inside the window', function (bool $back): void {
         ->assertScript("['×', 'feedback-hub-description', 'Annuleren'].every(stop => window.visited.includes(stop)) && window.visited.length >= 12")
         ->assertScript("!!document.activeElement.closest('.fh-modal')");
 
-    // A click on the dark area takes the focus out of the window; Tab brings it back.
-    $page->page()->locator('.fh-backdrop')->click(['position' => ['x' => 8, 'y' => 8]]);
+    // When the focus did get lost, Tab brings it back.
+    $page->script('document.activeElement.blur()');
     windowKey($page, 'Tab');
     $page->assertScript("!!document.activeElement.closest('.fh-modal')");
 })->with(['Tab' => false, 'Shift+Tab' => true]);
@@ -160,6 +160,81 @@ it('drops the warning together with the widget', function (): void {
 
     $page->assertScript('window.leaveListeners.size', 0);
 });
+
+it('does not bring the warning back when an answer comes after the widget is gone', function (): void {
+    $page = windowPage();
+    $page->script('window.hold = true');
+    $page->fill('#feedback-hub-title', 'Knop werkt niet')->click('.fh-footer .fh-primary')->assertScript('leaving()', true);
+    $page->script("window.gone = widget(); document.querySelector('[data-feedback-hub-widget]').remove()");
+    $page->assertScript('window.leaveListeners.size', 0);
+
+    $page->script("reply({ message: 'Server Error' }, 500)");
+
+    $page->assertScript('window.gone.submitting', false)
+        ->assertScript('window.leaveListeners.size', 0);
+});
+
+it('keeps shortcuts of the site away while the window is open', function (string $target, bool $capture): void {
+    $page = windowPage();
+    $listen = json_encode($capture);
+    $page->script(<<<JS
+        window.shortcuts = [];
+        ['keydown', 'keyup'].forEach(type => {$target}.addEventListener(type, event => {
+            if (event.ctrlKey || event.metaKey || event.altKey) window.shortcuts.push(event.key);
+        }, {$listen}));
+        null; // Playwright would call a function that comes last.
+        JS);
+    $page->fill('#feedback-hub-title', 'Knop werkt niet');
+
+    foreach (['Control', 'Meta', 'Alt'] as $modifier) {
+        $page->withKeyDown($modifier, fn () => windowKey($page, 'k'));
+    }
+    $page->assertScript('window.shortcuts.join()', '');
+
+    // The browser itself still does its work.
+    $page->withKeyDown('Control', fn () => windowKey($page, 'a'));
+    windowKey($page, 'x');
+    $page->assertValue('#feedback-hub-title', 'x');
+    $page->withKeyDown('Control', fn () => windowKey($page, 'z'));
+    $page->assertValue('#feedback-hub-title', 'Knop werkt niet');
+    windowKey($page, 'Tab');
+    $page->assertScript("document.activeElement.id === 'feedback-hub-description'");
+
+    // And the site has its shortcuts back once the window is closed.
+    $page->click('.fh-footer .fh-secondary')->assertScript('widget().showModal', false);
+    $page->withKeyDown('Control', fn () => windowKey($page, 'k'));
+    $page->assertScript("window.shortcuts.includes('k')");
+})->with([
+    'document' => ['document', false],
+    'window' => ['window', false],
+    'document, capture phase' => ['document', true],
+]);
+
+it('keeps the cursor where it was after a click outside', function (): void {
+    $page = windowPage();
+    $page->fill('#feedback-hub-title', 'Knop werkt niet')->click('#feedback-hub-description');
+
+    $page->page()->locator('.fh-backdrop')->click(['position' => ['x' => 8, 'y' => 8]]);
+    windowKey($page, 'x');
+
+    $page->assertValue('#feedback-hub-description', 'x')->assertScript('widget().showModal');
+});
+
+it('brings the cursor back into the window after wire:navigate and Back', function (bool $sending): void {
+    $page = windowPage();
+    $page->fill('#feedback-hub-title', 'Knop werkt niet');
+    $inside = $sending ? "document.activeElement.matches('.fh-modal')" : "document.activeElement.id === 'feedback-hub-title'";
+    if ($sending) {
+        $page->script('window.hold = true');
+        $page->click('.fh-footer .fh-primary')->assertScript('widget().submitting');
+    }
+
+    $page->script("Livewire.navigate('/_fhw/second')");
+    $page->assertSee('Pagina second')->assertScript($inside);
+
+    $page->script('history.back()');
+    $page->assertSee('Pagina first')->assertScript($inside);
+})->with(['typing' => false, 'sending' => true]);
 
 it('explains a long wait without calling it an error', function (): void {
     $page = windowPage();
