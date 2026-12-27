@@ -78,6 +78,19 @@ it('explains why the server refused, in Dutch or not at all', function (int $sta
     'a server error' => [500, ['message' => 'Server Error'], 'Er ging iets mis op de server. Probeer het straks opnieuw.'],
 ]);
 
+it('does not call a report sent without a confirmation of the server', function (string $answer): void {
+    $page = failurePage();
+    $page->script("window.answer = () => Promise.resolve({$answer}); null");
+    failureSend($page);
+
+    $page->assertScript('window.shownError()', 'Niet verstuurd, je tekst staat er nog. Er ging iets mis op de server. Probeer het straks opnieuw.')
+        ->assertScript('widget().showModal && widget().title', 'Knop werkt niet')
+        ->assertScript('window.toasts.length', 0);
+})->with([
+    'the sign-in page of a network' => ["new Response('<!DOCTYPE html><title>Wifi</title>', { status: 200, headers: { 'Content-Type': 'text/html' } })"],
+    'an empty answer' => ['json({}, 200)'],
+]);
+
 it('gives up on an answer that breaks off half way', function (string $browser): void {
     $page = failurePage();
     if ($browser === 'without AbortSignal.timeout') {

@@ -54,7 +54,9 @@
             .fh-stop { border: 0; border-radius: 999px; background: white; color: #172026; padding: 7px 14px; font: inherit; font-weight: 700; cursor: pointer; }
             @keyframes fh-pulse { 50% { opacity: .35; } }
             .fh-fields { min-width: 0; margin: 0; border: 0; padding: 0; }
-            .fh-error { flex: none; margin: 0; padding: 10px 18px; background: #fef2f2; color: #b91c1c; font-size: 13px; line-height: 1.4; }
+            .fh-modal:focus { outline: none; }
+            .fh-error, .fh-slow { flex: none; margin: 0; padding: 10px 18px; background: #fef2f2; color: #b91c1c; font-size: 13px; line-height: 1.4; }
+            .fh-slow { background: #f1f5f9; color: #475569; }
             .fh-shot-frame { position:relative; }
             .fh-shot-frame .fh-shot { display:block; box-sizing:border-box; }
             .fh-shot-outline { position:absolute; border:2px solid #135d66; background:rgba(19,93,102,.08); box-sizing:border-box; pointer-events:none; }
@@ -113,7 +115,7 @@
                 .fh-backdrop { padding: 12px; }
                 .fh-modal { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
                 .fh-header, .fh-footer, .fh-body { padding: 14px; }
-                .fh-error { padding: 10px 14px; }
+                .fh-error, .fh-slow { padding: 10px 14px; }
                 .fh-uteq { margin-left:14px; margin-right:14px; }
             }
         </style>
@@ -198,8 +200,8 @@
             <button type="button" class="fh-stop" x-on:click="stopRecording">Stop</button>
         </div>
 
-        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="dismiss" x-on:keydown.escape.window="dismiss">
-            <section class="fh-modal" x-show="showModal" x-transition x-on:click.stop role="dialog" aria-modal="true" aria-labelledby="feedback-hub-heading" @unless($followUpUrl) x-on:input="error = ''" @endunless>
+        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="$event.detail > 1 || dismiss()" x-on:keydown.escape.window="dismiss" @unless($followUpUrl) x-on:keydown.tab.window="keepFocus" @endunless>
+            <section class="fh-modal" x-show="showModal" x-transition x-on:click.stop role="dialog" aria-modal="true" aria-labelledby="feedback-hub-heading" @unless($followUpUrl) x-ref="window" tabindex="-1" x-on:input="error = ''" @endunless>
                 <header class="fh-header">
                     <h2 id="feedback-hub-heading" class="fh-title">Feedback geven <span class="fh-muted" x-show="followUpState === 'question'" x-text="(questionIndex + 1) + '/' + followUpQuestions.length"></span></h2>
                     <button type="button" class="fh-icon" x-on:click="close" :disabled="submitting && !followUpUrl" aria-label="Sluiten">×</button>
@@ -318,7 +320,10 @@
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3.13a4 4 0 0 1 0 7.75" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="7" r="4" stroke="currentColor" stroke-width="1.8"/></svg>
                     <div><strong x-text="notice?.title"></strong> <span x-text="notice?.text"></span></div>
                 </div>
-                @unless($followUpUrl)<p class="fh-error" x-cloak x-show="error" x-text="error" role="alert"></p>@endunless
+                @unless($followUpUrl)
+                    <p class="fh-error" x-cloak x-show="error" x-text="error" role="alert"></p>
+                    <p class="fh-slow" x-cloak x-show="slow && !uploadRetrying" role="status">Dit duurt langer dan normaal. Je tekst blijft staan.</p>
+                @endunless
                 <footer class="fh-footer" x-show="!sentReport">
                     @if($followUpUrl)
                         <button type="button" class="fh-icon" x-show="!sentReport" x-on:click="discardDraft" :disabled="submitting" aria-label="Weggooien" style="margin-right:auto">
@@ -326,7 +331,7 @@
                         </button>
                     @endif
                     @unless($followUpUrl)<button type="button" class="fh-secondary" x-on:click="close" :disabled="submitting">Annuleren</button>@endunless
-                    <button type="button" class="fh-primary" :class="{ 'fh-with-icon': followUpUrl || submitLabel }" x-show="mode !== 'chat'" x-on:click="submit" :disabled="submitting || (followUpUrl ? (!description.trim() && !videoUrl) : !title)">
+                    <button type="button" x-ref="send" class="fh-primary" :class="{ 'fh-with-icon': followUpUrl || submitLabel }" x-show="mode !== 'chat'" x-on:click="submit" :disabled="submitting || (followUpUrl ? (!description.trim() && !videoUrl) : !title.trim())">
                         <svg x-show="submitLabel && !submitting" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z" stroke="currentColor" stroke-width="1.8"/></svg>
                         @if($followUpUrl)
                             <svg x-show="!submitLabel && !submitting" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4L22 2ZM11 13 22 2" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>

@@ -222,6 +222,16 @@ A click outside the window and Escape leave it open when it holds typed text, a 
 or a chat message; "Annuleren" and the cross always close it. While a
 report is on its way the form is locked.
 
+In the package's own window the keyboard focus starts in the first field and Tab
+stays inside. The browser asks for confirmation before a page load that would
+cost typed text; the window survives `wire:navigate`, and the report keeps the
+page of its screenshot or recording. Sending for longer than `slowNoticeMs` (15000) shows
+a short explanation.
+
+An answer counts as sent only with an `id` or `reference`, so a `store_controller`
+of your own must return one. Invalid input always gets a 422 with JSON, whatever
+the app sets with `shouldRenderJsonWhen()`.
+
 A failed report keeps its text and shows the reason in `error`, right above the
 buttons. The danger toast only appears when the window is not open (`showModal`
 is false), so a window of its own shows `error` itself and still gets the toast.

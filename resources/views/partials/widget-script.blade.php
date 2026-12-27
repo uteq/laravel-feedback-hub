@@ -19,13 +19,12 @@
     The defaults below toggle a `showModal` boolean and toast through window.Flux.toast,
     falling back to a cancelable `feedback-hub:toast` window event, followed by
     `mortel-toast` unless the host calls preventDefault().
-    A window of its own calls reset() when it closes. A report still on its way then never touches the next one.
 --}}
 @once
     <script>
         window.FeedbackHubWidget = (config) => {
         // Native media objects stay outside Alpine's reactive proxy: a proxied MediaRecorder or Blob breaks.
-        const media = { recorder: null, streams: [], chunks: [], timer: null, video: null, discard: false, leaveGuard: null, crop: null };
+        const media = { recorder: null, streams: [], chunks: [], timer: null, video: null, discard: false, crop: null };
         const video = config.video || {};
 
         return {
@@ -58,6 +57,7 @@
                         anchor?.focus({ preventScroll: true });
                     }
                 });
+                Alpine.effect(() => this.guardLeaving(this.recording || (!this.followUpUrl && this.showModal && (this.submitting || this.hasInput()))));
                 this.onNavigate();
                 this.onUpdate = event => this.updateProps(event.detail || {});
                 document.addEventListener('livewire:navigated', this.onNavigate);
@@ -67,6 +67,7 @@
                 document.removeEventListener('livewire:navigated', this.onNavigate);
                 window.removeEventListener('feedback-hub:update', this.onUpdate);
                 this.stopActivity?.();
+                this.guardLeaving(false);
                 media.shotObserver?.disconnect();
             },
             updateProps(props) {
@@ -107,6 +108,8 @@
             submitting: false,
             // Every request gives up after this long, also while its answer is being read.
             requestTimeoutMs: 120000,
+            slowNoticeMs: 15000,
+            slow: false,
             // Tells one report from the next: reset() starts a new one.
             draftId: 0,
             error: '',
@@ -138,7 +141,34 @@
                 if (this.followUpUrl && !this.sentReport) {
                     requestAnimationFrame(() => document.getElementById('feedback-hub-description')?.focus({ preventScroll: true }));
                 }
+                this.focusWindow();
             },
+
+            focusWindow() {
+                // Alpine shows the window a frame later; until then nothing takes focus.
+                this.$nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const modal = this.$refs.window;
+                    if (!modal || modal.contains(document.activeElement)) return;
+                    // On touch the keyboard would jump up.
+                    const field = !matchMedia('(pointer: coarse)').matches && modal.querySelector('#feedback-hub-title, #feedback-hub-chat-input');
+                    (field || modal).focus({ preventScroll: true });
+                })));
+            },
+            // Tab goes round in the window: a link behind it would cost the typed text.
+            keepFocus(event) {
+                if (!this.showModal) return;
+                const modal = this.$refs.window;
+                const stops = [...modal.querySelectorAll('button, input, textarea, video')].filter((stop) => !stop.matches(':disabled') && stop.getClientRects().length);
+                const at = stops.indexOf(document.activeElement);
+                if (at !== -1 && at !== (event.shiftKey ? 0 : stops.length - 1)) return;
+                event.preventDefault();
+                (stops.at(event.shiftKey ? -1 : 0) || modal).focus();
+            },
+            // For a real page load. A standing listener would switch off the browser's fast Back.
+            guardLeaving(needed) {
+                window[needed ? 'addEventListener' : 'removeEventListener']('beforeunload', this.warnLeaving);
+            },
+            warnLeaving(event) { event.preventDefault(); event.returnValue = ''; },
 
             closeModal() {
                 this.showModal = false;
@@ -165,7 +195,8 @@
             },
             start() {
                 this.positionMobileMenu();
-                if (this.submitting) { this.openModal(); return; }
+                // What is typed or recorded stays, also during startRecording().
+                if (this.submitting || (!this.followUpUrl && this.hasInput())) return this.recording || this.openModal();
                 this.undoDraft = null;
                 media.draft = null;
                 if (this.followUpUrl && !this.sentReport && this.hasDraft()) {
@@ -211,7 +242,7 @@
                 if (!this.followUpUrl && (this.submitting || this.hasInput())) return;
                 this.close();
             },
-            // The automatic screenshot does not count: nobody typed or recorded that.
+            // The automatic screenshot does not count.
             hasInput() {
                 return Boolean(this.title.trim() || this.description.trim() || this.chatInput.trim() || this.videoUrl
                     || this.chatMessages.some((message) => message.role === 'user'));
@@ -355,6 +386,14 @@
                 this.$refs.video?.pause();
                 this.closeModal();
 
+                // A late answer to the browser's questions only counts for the report that asked.
+                const attempt = media.attempt = {};
+                const tooLate = (...streams) => {
+                    const late = media.attempt !== attempt || this.submitting || this.sentReport;
+                    if (late) this.stopTracks(streams);
+                    return late;
+                };
+
                 let display;
                 try {
                     // Ask for this tab (Chrome and Edge show "Share this tab?"), never the whole screen where the browser lets us.
@@ -367,9 +406,10 @@
                         monitorTypeSurfaces: 'exclude',
                     });
                 } catch (error) {
-                    this.recordingFailed();
+                    if (!tooLate()) this.recordingFailed();
                     return;
                 }
+                if (tooLate(display)) return;
 
                 // The voice is optional: without a microphone (or permission) the recording simply has no sound.
                 let microphone = null;
@@ -379,8 +419,11 @@
                     microphone = null;
                 }
 
+                const crop = await this.cropToPage(display);
+                if (tooLate(display, microphone)) { crop?.stop(); return; }
+                if (this.showModal) this.closeModal();
                 media.streams = [display, microphone].filter(Boolean);
-                media.crop = await this.cropToPage(display);
+                media.crop = crop;
                 const audio = microphone ? microphone.getAudioTracks() : [];
                 const stream = new MediaStream([...(media.crop ? [media.crop.track] : display.getVideoTracks()), ...audio]);
                 const types = audio.length
@@ -391,7 +434,7 @@
                 let recorder;
                 try {
                     recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 800000, audioBitsPerSecond: 64000 });
-                    // Refused as well when sharing already stopped during the question about the microphone.
+                    // Throws when sharing already stopped.
                     recorder.start(1000);
                 } catch (error) {
                     this.stopStreams();
@@ -407,10 +450,6 @@
 
                 // "Stop sharing" in the browser bar ends the video track; treat it as pressing Stop.
                 display.getVideoTracks().forEach((track) => track.addEventListener('ended', () => this.stopRecording(), { once: true }));
-
-                // The widget survives wire:navigate (x-persist); a real page load would end the recording, so warn first.
-                media.leaveGuard = (event) => { event.preventDefault(); event.returnValue = ''; };
-                window.addEventListener('beforeunload', media.leaveGuard);
 
                 media.earlier = { recordingSeconds: this.recordingSeconds, activity: this.activity };
                 this.recordingSeconds = 0;
@@ -484,8 +523,6 @@
             finishRecording(type) {
                 clearInterval(media.timer);
                 media.timer = null;
-                if (media.leaveGuard) window.removeEventListener('beforeunload', media.leaveGuard);
-                media.leaveGuard = null;
                 media.recorder = null;
                 this.stopStreams();
                 this.stopActivity?.();
@@ -510,13 +547,7 @@
                 this.removeVideo();
                 media.video = blob;
                 this.videoUrl = URL.createObjectURL(blob);
-                if (this.followUpUrl) {
-                    this.sessionData = null;
-                    this.screenshot = null;
-                    this.elementSelector = null;
-                    this.elementRect = null;
-                    this.formState = null;
-                }
+                Object.assign(this, { sessionData: null, screenshot: null, elementSelector: null, elementRect: null, formState: null });
                 this.collectPageContext();
                 this.openModal();
             },
@@ -605,8 +636,11 @@
             stopStreams() {
                 media.crop?.stop();
                 media.crop = null;
-                media.streams.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
+                this.stopTracks(media.streams);
                 media.streams = [];
+            },
+            stopTracks(streams) {
+                streams.forEach((stream) => stream?.getTracks().forEach((track) => track.stop()));
             },
 
             removeVideo() {
@@ -679,9 +713,8 @@
                     this.stopRecording();
                 }
                 this.draftId++;
-                this.submitting = false;
-                this.uploadProgress = null;
-                this.uploadRetrying = false;
+                media.attempt = null;
+                this.stopSending();
                 this.removeVideo();
                 this.showChoice = false;
                 this.undoDraft = null;
@@ -789,22 +822,25 @@
                     this.title = this.description.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Video-feedback';
                     this.type = 'bug';
                 }
-                if (!this.title || this.submitting || this.sentReport) return;
+                if (!this.title.trim() || this.submitting || this.sentReport) return;
 
                 const draft = this.draftId;
                 const isCurrent = () => this.draftId === draft;
                 this.error = '';
                 this.submitting = true;
+                const slowTimer = setTimeout(() => { if (isCurrent()) this.slow = true; }, this.slowNoticeMs);
+                this.$refs.window?.focus({ preventScroll: true });
                 this.closedWhileSubmitting = false;
 
                 try {
-                    // Everything that is sent is taken before the first await, so it all belongs to this report.
+                    // Taken before the first await, so all of it belongs to this report.
                     const recording = media.video;
                     const payload = this.redactPayload({
                         type: this.type,
                         title: this.title,
                         description: this.description,
-                        url: this.pageContext?.url || this.currentUrl(),
+                        // The page of the picture or recording, not the one navigated to since.
+                        url: this.pageContext?.url || this.sessionData?.url || this.currentUrl(),
                         element_selector: this.elementSelector,
                         element_rect: this.elementRect,
                         screenshot: this.screenshot,
@@ -825,7 +861,8 @@
                     if (this.sessionEnded(response)) throw this.failure(this.sessionMessage);
 
                     const data = await this.readJson(response);
-                    if (!response.ok) throw this.failure(this.refusal(response, data));
+                    // Without id or reference something else answered, like the sign-in page of a network.
+                    if (!response.ok || !(data.id || data.reference)) throw this.failure(this.refusal(response, data));
 
                     // A host may take over the saved report before any follow-up request or panel.
                     if (!window.dispatchEvent(new CustomEvent('feedback-hub:submitted', {
@@ -855,13 +892,14 @@
                     this.error = `Niet verstuurd, je tekst staat er nog. ${error.reason || 'Probeer het opnieuw.'}`;
                     // The plain window shows this itself, right above its buttons.
                     if (this.followUpUrl || !this.showModal) this.notify('Er ging iets mis', this.error, 'danger');
+                    else this.$nextTick(() => this.$refs.send?.focus({ preventScroll: true }));
                 } finally {
-                    if (isCurrent()) {
-                        this.uploadProgress = null;
-                        this.uploadRetrying = false;
-                        this.submitting = false;
-                    }
+                    clearTimeout(slowTimer);
+                    if (isCurrent()) this.stopSending();
                 }
+            },
+            stopSending() {
+                Object.assign(this, { submitting: false, slow: false, uploadProgress: null, uploadRetrying: false });
             },
 
             // Not through close(): a window of its own never sets showModal.
@@ -924,7 +962,7 @@
             sessionMessage: 'Je bent uitgelogd. Laat dit venster open, log in een ander tabblad in en probeer het daarna hier opnieuw.',
             noConnectionMessage: 'Er is geen verbinding.',
 
-            // An error whose reason may be shown to a person; any other error only gets a general text.
+            // Only such a reason is shown to a person; any other error gets a general text.
             failure(reason) {
                 return Object.assign(new Error(reason), { reason });
             },
@@ -1001,12 +1039,10 @@
 
             timeLimit(ms) {
                 if (window.AbortSignal?.timeout) return AbortSignal.timeout(ms);
-                if (!window.AbortController) return undefined;
+                const controller = window.AbortController && new AbortController();
+                setTimeout(() => controller?.abort(), ms);
 
-                const controller = new AbortController();
-                setTimeout(() => controller.abort(), ms);
-
-                return controller.signal;
+                return controller?.signal;
             },
 
             // An answer without JSON is an empty one; an answer that breaks off is no answer.

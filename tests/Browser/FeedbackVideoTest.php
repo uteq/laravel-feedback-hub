@@ -329,14 +329,87 @@ it('comes back with the earlier recording when sharing stops during the micropho
         ->assertNotPresent('[data-feedback-hub-recording]:visible');
 });
 
+/** A page with a first recording and a title, on which "Opnieuw opnemen" waits for window.allow() or window.refuse(). */
+function recordAgainPage(string $question): mixed
+{
+    $page = videoFeedbackPage();
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video');
+    $page->fill('#feedback-hub-title', 'Eerste melding');
+    $page->script(<<<JS
+        window.widget = () => Alpine.\$data(document.querySelector('[data-feedback-hub-widget]'));
+        window.firstRecording = widget().videoUrl;
+        const ask = navigator.mediaDevices.{$question};
+        navigator.mediaDevices.{$question} = () => new Promise((resolve, reject) => {
+            window.refuse = () => reject(new DOMException('Permission denied', 'NotAllowedError'));
+            window.allow = () => resolve('{$question}' === 'getDisplayMedia' ? ask() : null);
+        });
+        null; // Playwright would call a function that comes last.
+        JS);
+    $page->click('button:has-text("Opnieuw opnemen")')->assertScript('typeof window.allow', 'function')
+        ->assertNotPresent('.fh-modal:visible');
+
+    return $page;
+}
+
+it('keeps the report when the feedback button is pressed during the question of the browser', function (string $question): void {
+    $page = recordAgainPage($question);
+
+    $page->click('button[aria-label="Feedback geven"]')->assertVisible('.fh-modal')
+        ->assertValue('#feedback-hub-title', 'Eerste melding')
+        ->assertScript('widget().videoUrl === window.firstRecording');
+
+    // It is still the same report, so the answer still counts.
+    $page->script('window.allow()');
+    $page->assertVisible('[data-feedback-hub-recording]')->assertNotPresent('.fh-modal:visible');
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video')
+        ->assertValue('#feedback-hub-title', 'Eerste melding')
+        ->assertScript('widget().videoUrl !== window.firstRecording');
+})->with(['getDisplayMedia', 'getUserMedia']);
+
+it('never records for another report than the one that asked', function (string $question, string $answer): void {
+    $page = recordAgainPage($question);
+    $page->click('button[aria-label="Feedback geven"]')->click('.fh-footer .fh-secondary')->assertNotPresent('.fh-modal:visible');
+    $page->click('button[aria-label="Feedback geven"]')->click('button:has-text("Schermafbeelding")')
+        ->fill('#feedback-hub-title', 'Tweede melding');
+
+    $page->script("window.{$answer}(); new Promise(resolve => setTimeout(resolve, 300))");
+
+    $page->assertScript('widget().recording || !!widget().videoUrl || !!widget().error', false)
+        ->assertScript('widget().showModal && widget().title', 'Tweede melding')
+        ->assertScript('window.displayStream.getTracks().every(track => track.readyState === "ended")');
+})->with(['getDisplayMedia', 'getUserMedia'])->with(['allow', 'refuse']);
+
+it('sends the page where the new recording ends', function (): void {
+    $page = videoFeedbackPage();
+    $page->script("window.FeedbackHubInspector = { getSelector: () => '#x', redactText: value => value, collectContext: () => ({ url: location.href }), collectFormState: () => ({ page: location.pathname }) }; null");
+    startVideo($page);
+    $page->script('new Promise(resolve => setTimeout(resolve, 600))');
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->click('button:has-text("Opnieuw opnemen")')
+        ->assertVisible('[data-feedback-hub-recording]');
+    $page->script("history.pushState({}, '', '/_fhv/again'); new Promise(resolve => setTimeout(resolve, 600))");
+    $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->fill('#feedback-hub-title', 'Zo gaat het mis');
+    $page->script("history.pushState({}, '', '/_fhv/later')");
+    $page->click('.fh-footer .fh-primary')->assertNotPresent('.fh-modal:visible');
+
+    $report = FeedbackReport::query()->sole();
+    expect(parse_url($report->session_data['url'], PHP_URL_PATH))->toBe('/_fhv/again')
+        ->and($report->form_state)->toBe(['page' => '/_fhv/again'])
+        ->and(parse_url($report->page_url, PHP_URL_PATH))->toBe('/_fhv/again');
+});
+
 it('tells that a piece of video got no answer and is tried again', function (): void {
     $page = videoFeedbackPage();
     startVideo($page);
     $page->script('new Promise(resolve => setTimeout(resolve, 1200))');
     $page->click('[data-feedback-hub-recording] button:has-text("Stop")')->assertVisible('.fh-modal video');
-    $page->script('window.failChunks = 1');
+    $page->script('window.failChunks = 1; Alpine.$data(document.querySelector("[data-feedback-hub-widget]")).slowNoticeMs = 1');
     $page->fill('#feedback-hub-title', 'Lang proces')->click('.fh-footer .fh-primary')
         ->assertScript("document.querySelector('[data-feedback-hub-submit-label]').textContent", 'Er is nog geen antwoord. We proberen het opnieuw.')
+        // One explanation at a time: the note about a long wait stays away meanwhile.
+        ->assertScript("[...document.querySelectorAll('.fh-modal > [role=status]')].some(el => el.checkVisibility())", false)
         ->assertScript("[...document.querySelectorAll('.fh-video-actions button')].every(button => button.matches(':disabled'))")
         ->assertNotPresent('.fh-modal:visible');
 
