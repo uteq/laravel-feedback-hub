@@ -180,6 +180,21 @@ cancelable `feedback-hub:toast` window event, followed by `mortel-toast` unless
 the first event was canceled. A host showing its own toast adds `.prevent`,
 for example `x-on:feedback-hub:toast.window.prevent="..."`.
 
+### Closing, sending and failing
+
+A click outside the window and Escape leave it open when it holds typed text
+or a chat message; "Annuleren" and the cross always close it. While a
+report is on its way the form is locked.
+
+A failed report keeps its text and shows the reason in `error`, right above the
+buttons. The danger toast only appears when the window is not open (`showModal`
+is false), so a window of its own shows `error` itself and still gets the toast.
+Requests give up after `requestTimeoutMs` (120000).
+
+A window of its own calls `reset()` when it closes. That starts a new report: the
+answer to the earlier one is still announced, but no longer closes, empties or
+blocks the window.
+
 ## Upgrading to 0.5
 
 Screenshots now draw the page without asking for browser permission. A host with

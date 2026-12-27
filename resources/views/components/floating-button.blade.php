@@ -24,7 +24,7 @@
             .fh-secondary, .fh-primary, .fh-icon { border: 0; border-radius: 8px; padding: 10px 14px; font: inherit; font-weight: 700; cursor: pointer; }
             .fh-secondary { background: transparent; color: #475569; }
             .fh-primary { background: #135d66; color: white; }
-            .fh-primary:disabled { cursor: not-allowed; opacity: .55; }
+            .fh-primary:disabled, .fh-secondary:disabled, .fh-icon:disabled { cursor: not-allowed; opacity: .55; }
             .fh-icon { display: inline-flex; width: 36px; height: 36px; align-items: center; justify-content: center; padding: 0; background: transparent; color: #64748b; }
             .fh-shot { max-height: 220px; width: 100%; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
             .fh-code { display: block; overflow-wrap: anywhere; border-radius: 8px; background: #f8fafc; padding: 10px; color: #475569; font-size: 12px; }
@@ -34,11 +34,13 @@
             .fh-bubble.is-busy { color: #64748b; font-style: italic; }
             .fh-chat-form { display: flex; align-items: center; gap: 8px; }
             .fh-chat-form .fh-input { flex: 1 1 auto; min-width: 0; }
-            .fh-error { margin: 0; color: #b91c1c; font-size: 13px; line-height: 1.4; }
+            .fh-fields { min-width: 0; margin: 0; border: 0; padding: 0; }
+            .fh-error { flex: none; margin: 0; padding: 10px 18px; background: #fef2f2; color: #b91c1c; font-size: 13px; line-height: 1.4; }
             @media (max-width: 480px) {
                 .fh-backdrop { padding: 12px; }
                 .fh-modal { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
                 .fh-header, .fh-footer, .fh-body { padding: 14px; }
+                .fh-error { padding: 10px 14px; }
             }
         </style>
 
@@ -68,14 +70,16 @@
             </button>
         @endif
 
-        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="close" x-on:keydown.escape.window="close">
-            <section class="fh-modal" x-show="showModal" x-transition x-on:click.stop role="dialog" aria-modal="true" aria-labelledby="feedback-hub-heading">
+        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="dismiss" x-on:keydown.escape.window="dismiss">
+            <section class="fh-modal" x-show="showModal" x-transition x-on:click.stop role="dialog" aria-modal="true" aria-labelledby="feedback-hub-heading" x-on:input="error = ''">
                 <header class="fh-header">
                     <h2 id="feedback-hub-heading" class="fh-title">Feedback geven</h2>
-                    <button type="button" class="fh-icon" x-on:click="close" aria-label="Sluiten">×</button>
+                    <button type="button" class="fh-icon" x-on:click="close" :disabled="submitting" aria-label="Sluiten">×</button>
                 </header>
 
                 <div class="fh-body">
+                    {{-- What is on its way stays as it was sent. --}}
+                    <fieldset class="fh-fields" :disabled="submitting">
                     <div class="fh-field" x-show="screenshot">
                         <label class="fh-label">Screenshot</label>
                         <img class="fh-shot" :src="screenshot" alt="Feedback screenshot">
@@ -141,11 +145,12 @@
                         </div>
                     </template>
 
-                    <p class="fh-error" x-cloak x-show="error" x-text="error" role="alert"></p>
+                    </fieldset>
                 </div>
 
+                <p class="fh-error" x-cloak x-show="error" x-text="error" role="alert"></p>
                 <footer class="fh-footer">
-                    <button type="button" class="fh-secondary" x-on:click="close">Annuleren</button>
+                    <button type="button" class="fh-secondary" x-on:click="close" :disabled="submitting">Annuleren</button>
                     <button type="button" class="fh-primary" x-show="mode !== 'chat'" x-on:click="submit" :disabled="submitting || !title">
                         <span x-show="!submitting">Versturen</span>
                         <span x-show="submitting">Bezig...</span>
