@@ -122,7 +122,8 @@ it('keeps the window and the page it is about across wire:navigate and Back', fu
     $page->fill('#feedback-hub-title', 'Knop werkt niet');
     $stays = "widget().showModal && document.querySelector('.fh-modal').checkVisibility() && document.querySelector('#feedback-hub-title').value === 'Knop werkt niet'";
 
-    $page->script("['mousedown', 'mouseup', 'click'].forEach(type => document.querySelector('#behind').dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 })))");
+    // A click only: with mousedown as well Livewire starts two visits, and the second can arrive after Back.
+    $page->script("document.querySelector('#behind').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))");
     $page->assertScript('location.pathname', '/_fhw/second')->assertSee('Pagina second')->assertScript($stays);
 
     $page->script('history.back()');
