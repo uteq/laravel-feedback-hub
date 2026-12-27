@@ -186,11 +186,12 @@ A click outside the window and Escape leave it open when it holds typed text
 or a chat message; "Annuleren" and the cross always close it. While a
 report is on its way the form is locked.
 
-In the package's own window the keyboard focus starts in the first field and Tab
-stays inside. The browser asks for confirmation before a page load that would
-cost typed text; the window survives `wire:navigate`, and the report keeps the
-page of its screenshot. Sending for longer than `slowNoticeMs` (15000) shows
-a short explanation.
+In the package's own window the keyboard focus starts in the first field and Tab stays
+inside. Key combinations with Ctrl, Cmd or Alt pressed in the window do not reach the
+site; the browser's own (copy, paste, undo) keep working. The browser asks for
+confirmation before a page load that would cost typed text; the window survives
+`wire:navigate`, and the report keeps the page of its screenshot. Sending for longer
+than `slowNoticeMs` (15000) shows a short explanation.
 
 An answer counts as sent only with an `id` or `reference`, so a `store_controller`
 of your own must return one. Invalid input always gets a 422 with JSON, whatever

@@ -75,7 +75,7 @@
             </button>
         @endif
 
-        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="$event.detail > 1 || dismiss()" x-on:keydown.escape.window="dismiss" x-on:keydown.tab.window="keepFocus">
+        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="$event.detail > 1 || dismiss()" x-on:keydown.escape.window="dismiss" x-on:keydown.tab.window="keepFocus" x-on:keydown.capture.window="keepShortcuts" x-on:keyup.capture.window="keepShortcuts" x-on:mousedown.self.prevent x-on:livewire:navigated.document="showModal && focusWindow()">
             <section class="fh-modal" x-show="showModal" x-transition x-on:click.stop role="dialog" aria-modal="true" aria-labelledby="feedback-hub-heading" x-ref="window" tabindex="-1" x-on:input="error = ''">
                 <header class="fh-header">
                     <h2 id="feedback-hub-heading" class="fh-title">Feedback geven</h2>

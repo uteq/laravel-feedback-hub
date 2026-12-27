@@ -51,9 +51,10 @@
             formState: null,
 
             init() {
-                Alpine.effect(() => this.guardLeaving(this.showModal && (this.submitting || this.hasInput())));
+                this.leaveGuard = Alpine.effect(() => this.guardLeaving(this.showModal && (this.submitting || this.hasInput())));
             },
             destroy() {
+                Alpine.release(this.leaveGuard);
                 this.guardLeaving(false);
             },
 
@@ -68,7 +69,7 @@
                     const modal = this.$refs.window;
                     if (!modal || modal.contains(document.activeElement)) return;
                     // On touch the keyboard would jump up.
-                    const field = !matchMedia('(pointer: coarse)').matches && modal.querySelector('#feedback-hub-title, #feedback-hub-chat-input');
+                    const field = !this.submitting && !matchMedia('(pointer: coarse)').matches && modal.querySelector('#feedback-hub-title, #feedback-hub-chat-input');
                     (field || modal).focus({ preventScroll: true });
                 })));
             },
@@ -76,11 +77,15 @@
             keepFocus(event) {
                 if (!this.showModal) return;
                 const modal = this.$refs.window;
-                const stops = [...modal.querySelectorAll('button, input, textarea, video')].filter((stop) => !stop.matches(':disabled') && stop.getClientRects().length);
+                const stops = this.submitting ? [] : [...modal.querySelectorAll('button, input, textarea, video')].filter((stop) => !stop.matches(':disabled') && stop.getClientRects().length);
                 const at = stops.indexOf(document.activeElement);
                 if (at !== -1 && at !== (event.shiftKey ? 0 : stops.length - 1)) return;
                 event.preventDefault();
                 (stops.at(event.shiftKey ? -1 : 0) || modal).focus();
+            },
+            // A shortcut of the site would open something unseen behind the window; those of the browser still work.
+            keepShortcuts(event) {
+                if (this.showModal && (event.ctrlKey || event.metaKey || event.altKey) && this.$refs.window.contains(event.target)) event.stopImmediatePropagation();
             },
             // A standing listener would switch off the browser's fast Back.
             guardLeaving(needed) {
