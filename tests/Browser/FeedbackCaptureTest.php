@@ -132,14 +132,24 @@ it('submits through the package and dispatches one compatible success toast', fu
     Queue::assertPushed(ProcessFeedbackReportJob::class);
 });
 
-it('dispatches a nonempty danger toast after a failed submission', function (): void {
+it('dispatches a nonempty danger toast after a failed submission only when the window is closed', function (bool $closed): void {
     Route::middleware('web')->post('/feedback-hub', fn () => response()->json(['message' => 'Opslaan mislukt'], 500));
     $page = feedbackPage();
+    if ($closed) {
+        // A host can hide the window while the report is on its way.
+        $page->script("const send = window.fetch; window.fetch = (...request) => { Alpine.\$data(document.querySelector('[data-feedback-hub-widget]')).closeModal(); return send(...request); }; null");
+    }
     submitBrowserFeedback($page);
+    if (! $closed) {
+        $page->assertVisible('.fh-error')
+            ->assertScript('window.toastEvents.length === 0 && window.mortelEvents.length === 0');
+
+        return;
+    }
     $page->assertScript('window.toastEvents.length === 1 && window.mortelEvents.length === 1')
         ->assertScript('window.mortelEvents[0].variant', 'danger')
         ->assertScript('window.mortelEvents[0].text.length > 0');
-});
+})->with(['open' => false, 'closed' => true]);
 
 it('lets the host cancel the Mortel toast after handling the package event', function (): void {
     $page = feedbackPage();
