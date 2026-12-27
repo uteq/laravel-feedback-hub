@@ -13,6 +13,8 @@ use Uteq\FeedbackHub\Support\FeedbackPayloadSanitizer;
 
 class StoreFeedbackReportController extends Controller
 {
+    use AnswersInvalidInputWithJson;
+
     public function __invoke(Request $request, FeedbackPayloadSanitizer $sanitizer): JsonResponse
     {
         abort_unless((bool) config('feedback-hub.enabled'), 404);

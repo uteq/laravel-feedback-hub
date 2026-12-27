@@ -1,13 +1,18 @@
 window.FeedbackHubInspector = {
     active: false,
+    // From the click that picks something until its picture is there: a second click must not reach the page.
+    capturing: false,
     screenshotTimeout: 10000,
     selectedElement: null,
     highlightOverlay: null,
     interactionBlocker: null,
     instructionBanner: null,
+    // A page can act before the click: Livewire's wire:navigate opens a link on mousedown and mouseup.
+    pressEvents: ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick'],
     boundHandleEscape: null,
     boundHandleDocumentClick: null,
     boundHandlePointerMove: null,
+    boundHandlePress: null,
     originalFetch: null,
     originalConsoleError: null,
     originalBodyCursor: null,
@@ -18,6 +23,7 @@ window.FeedbackHubInspector = {
         this.boundHandleEscape = this.handleEscape.bind(this);
         this.boundHandleDocumentClick = this.handleDocumentClick.bind(this);
         this.boundHandlePointerMove = this.handlePointerMove.bind(this);
+        this.boundHandlePress = this.handlePress.bind(this);
         this.createOverlay();
         this.createInteractionBlocker();
         this.createInstructionBanner();
@@ -27,6 +33,7 @@ window.FeedbackHubInspector = {
 
     cleanup() {
         if (this.active) this.deactivate();
+        this.releasePage();
 
         document.getElementById('feedback-hub-highlight-overlay')?.remove();
         document.getElementById('feedback-hub-interaction-blocker')?.remove();
@@ -52,8 +59,8 @@ window.FeedbackHubInspector = {
         this.showInstructionBanner();
         this.showInteractionBlocker();
         document.addEventListener('keydown', this.boundHandleEscape);
-        document.addEventListener('click', this.boundHandleDocumentClick, true);
         document.addEventListener('mousemove', this.boundHandlePointerMove, true);
+        this.holdPage(true);
     },
 
     deactivate() {
@@ -63,8 +70,24 @@ window.FeedbackHubInspector = {
         this.hideOverlay();
         document.body.style.cursor = this.originalBodyCursor || '';
         document.removeEventListener('keydown', this.boundHandleEscape);
-        document.removeEventListener('click', this.boundHandleDocumentClick, true);
         document.removeEventListener('mousemove', this.boundHandlePointerMove, true);
+        this.holdPage(false);
+    },
+
+    // Keeps every press and click away from the page.
+    holdPage(on) {
+        if (on) {
+            document.addEventListener('click', this.boundHandleDocumentClick, true);
+            this.pressEvents.forEach((name) => window.addEventListener(name, this.boundHandlePress, true));
+        } else {
+            document.removeEventListener('click', this.boundHandleDocumentClick, true);
+            this.pressEvents.forEach((name) => window.removeEventListener(name, this.boundHandlePress, true));
+        }
+    },
+
+    releasePage() {
+        this.capturing = false;
+        if (!this.active) this.holdPage(false);
     },
 
     createInstructionBanner() {
@@ -135,19 +158,41 @@ window.FeedbackHubInspector = {
         return element;
     },
 
-    handleDocumentClick(event) {
-        if (!this.active) return;
+    handlePress(event) {
+        if (!this.active && !this.capturing) return;
 
         event.preventDefault();
-        event.stopPropagation();
         event.stopImmediatePropagation();
+    },
+
+    handleDocumentClick(event) {
+        this.handlePress(event);
+        if (!this.active) return;
 
         const element = this.getElementAtPoint(event.clientX, event.clientY);
         if (!element || element === document.body || element === document.documentElement) return;
 
         this.selectedElement = element;
         this.deactivate();
-        this.captureAndOpen();
+        this.capturing = true;
+        this.holdPage(true);
+        this.captureAndOpen().finally(() => {
+            this.releasePage();
+            this.coverPage();
+        });
+    },
+
+    // The window shows a frame after it was asked for; until then a click falls on this cover.
+    coverPage() {
+        const cover = this.interactionBlocker;
+        if (!cover) return;
+
+        cover.style.pointerEvents = 'auto';
+        cover.style.display = 'block';
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            cover.style.pointerEvents = 'none';
+            if (!this.active) cover.style.display = 'none';
+        }));
     },
 
     handlePointerMove(event) {
@@ -378,19 +423,18 @@ window.FeedbackHubInspector = {
 
     async captureAndOpen() {
         const rect = this.selectedElement?.getBoundingClientRect();
+        // Taken before the picture: that takes a while, and another page may follow meanwhile.
+        const detail = {
+            elementSelector: this.selectedElement ? this.getSelector(this.selectedElement) : null,
+            elementRect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+            sessionData: this.collectContext(),
+            consoleErrors: [...(window.__feedbackHubConsoleErrors || [])],
+            networkRequests: [...(window.__feedbackHubNetworkRequests || [])],
+            formState: this.collectFormState(),
+        };
         const screenshot = await this.captureScreenshot();
 
-        window.dispatchEvent(new CustomEvent('feedback-hub-captured', {
-            detail: {
-                screenshot,
-                elementSelector: this.selectedElement ? this.getSelector(this.selectedElement) : null,
-                elementRect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
-                sessionData: this.collectContext(),
-                consoleErrors: window.__feedbackHubConsoleErrors || [],
-                networkRequests: window.__feedbackHubNetworkRequests || [],
-                formState: this.collectFormState(),
-            },
-        }));
+        window.dispatchEvent(new CustomEvent('feedback-hub-captured', { detail: { screenshot, ...detail } }));
 
         if (screenshot) {
             window.dispatchEvent(new CustomEvent('feedback-hub-screenshot-captured', {

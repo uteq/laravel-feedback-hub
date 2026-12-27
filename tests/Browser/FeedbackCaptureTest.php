@@ -121,14 +121,24 @@ it('submits through the package and dispatches one compatible success toast', fu
     Queue::assertPushed(ProcessFeedbackReportJob::class);
 });
 
-it('dispatches a nonempty danger toast after a failed submission', function (): void {
+it('dispatches a nonempty danger toast after a failed submission only when the window is closed', function (bool $closed): void {
     Route::middleware('web')->post('/feedback-hub', fn () => response()->json(['message' => 'Opslaan mislukt'], 500));
     $page = feedbackPage();
+    if ($closed) {
+        // A host can hide the window while the report is on its way.
+        $page->script("const send = window.fetch; window.fetch = (...request) => { Alpine.\$data(document.querySelector('[data-feedback-hub-widget]')).closeModal(); return send(...request); }; null");
+    }
     submitBrowserFeedback($page);
+    if (! $closed) {
+        $page->assertVisible('.fh-error')
+            ->assertScript('window.toastEvents.length === 0 && window.mortelEvents.length === 0');
+
+        return;
+    }
     $page->assertScript('window.toastEvents.length === 1 && window.mortelEvents.length === 1')
         ->assertScript('window.mortelEvents[0].variant', 'danger')
         ->assertScript('window.mortelEvents[0].text.length > 0');
-});
+})->with(['open' => false, 'closed' => true]);
 
 it('lets the host cancel the Mortel toast after handling the package event', function (): void {
     $page = feedbackPage();
@@ -191,3 +201,89 @@ it('returns the placeholder when the screenshot module cannot load or never fini
         ->assertScript('window.displayMediaCalls', 0)
         ->assertScript('window.FeedbackHubInspector.highlightOverlay.style.display', 'none');
 })->with(['missing', 'hanging']);
+
+it('does not press the link or button you point at', function (): void {
+    $page = feedbackPage('normal');
+    $page->assertScript('!!window.FeedbackHubInspector?.highlightOverlay');
+    $page->script(<<<'JS'
+        window.pressed = [];
+        const link = document.createElement('a');
+        link.id = 'press-target'; link.href = '/_fh/blank'; link.textContent = 'Een link in de pagina';
+        // The way wire:navigate opens a link: on the press, before any click.
+        ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(name => link.addEventListener(name, () => window.pressed.push(name)));
+        document.querySelector('#capture-target').after(link);
+        window.captureStart = performance.now();
+        JS);
+    $page->click('button[aria-label="Feedback geven"]')
+        ->assertScript('window.FeedbackHubInspector.active')
+        ->click('#press-target')
+        ->assertScript('!!window.captured')
+        ->assertScript('window.pressed.length', 0)
+        ->assertScript('window.location.pathname.startsWith("/_fh/page")');
+
+    // Picking is over: the page gets its presses back.
+    $page->script('document.querySelector("#press-target").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))');
+    $page->assertScript('window.pressed.join()', 'mousedown');
+});
+
+it('does not open the link that is double-clicked while pointing', function (string $picture): void {
+    $page = feedbackPage('normal');
+    $page->assertScript('!!window.FeedbackHubInspector?.highlightOverlay');
+    $page->script(<<<'JS'
+        window.pressed = [];
+        const link = document.createElement('a');
+        link.id = 'press-target'; link.href = '/_fh/blank'; link.textContent = 'Een link in de pagina';
+        ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick'].forEach(name => link.addEventListener(name, () => window.pressed.push(name)));
+        document.querySelector('#capture-target').after(link);
+        window.captureStart = performance.now();
+        window.fhState = () => window.Alpine.$data(document.querySelector('[data-feedback-hub-widget]'));
+        null; // Playwright would call a function that comes last.
+        JS);
+    if ($picture === 'fails') {
+        $page->script("window.FeedbackHubInspector.captureScreenshot = () => new Promise((_, reject) => setTimeout(() => reject(new Error('No picture')), 150)); null");
+    }
+    $page->click('button[aria-label="Feedback geven"]')
+        ->assertScript('window.FeedbackHubInspector.active');
+
+    $page->page()->locator('#press-target')->dblclick();
+
+    if ($picture === 'arrives') {
+        $page->assertScript('window.fhState().showModal && !!window.fhState().screenshot');
+        // The second click of a slow double click lands on the dark area: that does not close the window either.
+        $page->script("document.querySelector('.fh-backdrop').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))");
+        $page->assertScript('window.fhState().showModal')->fill('#feedback-hub-title', 'Knop werkt niet');
+        $page->click('.fh-footer .fh-secondary')->assertScript('window.fhState().showModal', false);
+    } else {
+        $page->script('new Promise(resolve => setTimeout(resolve, 400))');
+    }
+    $page->assertScript('window.pressed.join()', '')
+        ->assertScript('window.location.pathname.startsWith("/_fh/page")');
+
+    // The page gets its clicks back.
+    $page->script("document.querySelector('#press-target').addEventListener('click', event => event.preventDefault())");
+    $page->click('#press-target')->assertScript('window.pressed.join()', 'pointerdown,mousedown,pointerup,mouseup,click');
+})->with(['arrives', 'fails']);
+
+it('describes the page that was pointed at, also when another one follows during the picture', function (): void {
+    $page = feedbackPage('normal');
+    $page->assertScript('!!window.FeedbackHubInspector?.highlightOverlay');
+    $page->script(<<<'JS'
+        window.FeedbackHubInspector.captureScreenshot = async () => {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            history.pushState({}, '', '/_fh/another-page');
+            document.querySelector('[name=ordinary]').name = 'of-another-page';
+            document.querySelector('#capture-target').id = 'of-another-page';
+            console.error('error of another page');
+            return window.FeedbackHubInspector.createPlaceholderScreenshot();
+        };
+        window.captureStart = performance.now();
+        window.FeedbackHubInspector.selectedElement = document.querySelector('#capture-target');
+        window.FeedbackHubInspector.captureAndOpen();
+        JS);
+
+    $page->assertScript('!!window.captured')
+        ->assertScript('new URL(window.captured.sessionData.url).pathname', '/_fh/page/normal')
+        ->assertScript('window.captured.elementSelector', '#capture-target')
+        ->assertScript("'ordinary' in window.captured.formState && !('of-another-page' in window.captured.formState)")
+        ->assertScript('window.captured.consoleErrors.length', 0);
+});

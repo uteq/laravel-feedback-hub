@@ -110,8 +110,13 @@ errors and network requests, GitHub/Linear links, UUID, reference and creation t
 It attaches the screenshot when available. The transcript and form state are never sent.
 The receiver deduplicates reports on `uuid`, including job retries.
 
-A URL without a key logs a warning and skips delivery. HTTP 4xx responses log a warning
-without failing the report; HTTP 5xx responses and connection errors use the job's retries.
+A 4xx answer means the receiver refused the report and a retry will not help: the report is marked `failed`
+with the status and a short excerpt of the answer in `last_error`, the job is not retried, and (when Telegram
+is configured) one warning is sent as a reply to the report's Telegram message. After fixing the receiver,
+dispatch `ProcessFeedbackReportJob` for the report again: Telegram is skipped and the OS inbox send runs again.
+5xx and connection errors are still retried by the queue.
+
+A URL without a key logs a warning and skips delivery.
 The health command checks configuration only for this destination; use test delivery to
 exercise the endpoint.
 
@@ -174,6 +179,32 @@ By default `openModal()` and `closeModal()` toggle a `showModal` boolean, and
 cancelable `feedback-hub:toast` window event, followed by `mortel-toast` unless
 the first event was canceled. A host showing its own toast adds `.prevent`,
 for example `x-on:feedback-hub:toast.window.prevent="..."`.
+
+### Closing, sending and failing
+
+A click outside the window and Escape leave it open when it holds typed text
+or a chat message; "Annuleren" and the cross always close it. While a
+report is on its way the form is locked.
+
+In the package's own window the keyboard focus starts in the first field and Tab stays
+inside. Key combinations with Ctrl, Cmd or Alt pressed in the window do not reach the
+site; the browser's own (copy, paste, undo) keep working. The browser asks for
+confirmation before a page load that would cost typed text; the window survives
+`wire:navigate`, and the report keeps the page of its screenshot. Sending for longer
+than `slowNoticeMs` (15000) shows a short explanation.
+
+An answer counts as sent only with an `id` or `reference`, so a `store_controller`
+of your own must return one. Invalid input always gets a 422 with JSON, whatever
+the app sets with `shouldRenderJsonWhen()`.
+
+A failed report keeps its text and shows the reason in `error`, right above the
+buttons. The danger toast only appears when the window is not open (`showModal`
+is false), so a window of its own shows `error` itself and still gets the toast.
+Requests give up after `requestTimeoutMs` (120000).
+
+A window of its own calls `reset()` when it closes. That starts a new report: the
+answer to the earlier one is still announced, but no longer closes, empties or
+blocks the window.
 
 ## Upgrading to 0.5
 
