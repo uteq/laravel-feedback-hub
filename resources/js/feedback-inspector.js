@@ -423,19 +423,18 @@ window.FeedbackHubInspector = {
 
     async captureAndOpen() {
         const rect = this.selectedElement?.getBoundingClientRect();
+        // Taken before the picture: that takes a while, and another page may follow meanwhile.
+        const detail = {
+            elementSelector: this.selectedElement ? this.getSelector(this.selectedElement) : null,
+            elementRect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+            sessionData: this.collectContext(),
+            consoleErrors: [...(window.__feedbackHubConsoleErrors || [])],
+            networkRequests: [...(window.__feedbackHubNetworkRequests || [])],
+            formState: this.collectFormState(),
+        };
         const screenshot = await this.captureScreenshot();
 
-        window.dispatchEvent(new CustomEvent('feedback-hub-captured', {
-            detail: {
-                screenshot,
-                elementSelector: this.selectedElement ? this.getSelector(this.selectedElement) : null,
-                elementRect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
-                sessionData: this.collectContext(),
-                consoleErrors: window.__feedbackHubConsoleErrors || [],
-                networkRequests: window.__feedbackHubNetworkRequests || [],
-                formState: this.collectFormState(),
-            },
-        }));
+        window.dispatchEvent(new CustomEvent('feedback-hub-captured', { detail: { screenshot, ...detail } }));
 
         if (screenshot) {
             window.dispatchEvent(new CustomEvent('feedback-hub-screenshot-captured', {

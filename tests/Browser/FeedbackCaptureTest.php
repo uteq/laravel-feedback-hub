@@ -263,3 +263,27 @@ it('does not open the link that is double-clicked while pointing', function (str
     $page->script("document.querySelector('#press-target').addEventListener('click', event => event.preventDefault())");
     $page->click('#press-target')->assertScript('window.pressed.join()', 'pointerdown,mousedown,pointerup,mouseup,click');
 })->with(['arrives', 'fails']);
+
+it('describes the page that was pointed at, also when another one follows during the picture', function (): void {
+    $page = feedbackPage('normal');
+    $page->assertScript('!!window.FeedbackHubInspector?.highlightOverlay');
+    $page->script(<<<'JS'
+        window.FeedbackHubInspector.captureScreenshot = async () => {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            history.pushState({}, '', '/_fh/another-page');
+            document.querySelector('[name=ordinary]').name = 'of-another-page';
+            document.querySelector('#capture-target').id = 'of-another-page';
+            console.error('error of another page');
+            return window.FeedbackHubInspector.createPlaceholderScreenshot();
+        };
+        window.captureStart = performance.now();
+        window.FeedbackHubInspector.selectedElement = document.querySelector('#capture-target');
+        window.FeedbackHubInspector.captureAndOpen();
+        JS);
+
+    $page->assertScript('!!window.captured')
+        ->assertScript('new URL(window.captured.sessionData.url).pathname', '/_fh/page/normal')
+        ->assertScript('window.captured.elementSelector', '#capture-target')
+        ->assertScript("'ordinary' in window.captured.formState && !('of-another-page' in window.captured.formState)")
+        ->assertScript('window.captured.consoleErrors.length', 0);
+});
