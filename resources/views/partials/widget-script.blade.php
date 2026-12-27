@@ -17,7 +17,6 @@
     The defaults below toggle a `showModal` boolean and toast through window.Flux.toast,
     falling back to a cancelable `feedback-hub:toast` window event, followed by
     `mortel-toast` unless the host calls preventDefault().
-    A window of its own calls reset() when it closes. A report still on its way then never touches the next one.
 --}}
 @once
     <script>
@@ -35,6 +34,8 @@
             submitting: false,
             // Every request gives up after this long, also while its answer is being read.
             requestTimeoutMs: 120000,
+            slowNoticeMs: 15000,
+            slow: false,
             // Tells one report from the next: reset() starts a new one.
             draftId: 0,
             error: '',
@@ -49,9 +50,43 @@
             networkRequests: [],
             formState: null,
 
+            init() {
+                Alpine.effect(() => this.guardLeaving(this.showModal && (this.submitting || this.hasInput())));
+            },
+            destroy() {
+                this.guardLeaving(false);
+            },
+
             openModal() {
                 this.showModal = true;
+                this.focusWindow();
             },
+
+            focusWindow() {
+                // Alpine shows the window a frame later; until then nothing takes focus.
+                this.$nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const modal = this.$refs.window;
+                    if (!modal || modal.contains(document.activeElement)) return;
+                    // On touch the keyboard would jump up.
+                    const field = !matchMedia('(pointer: coarse)').matches && modal.querySelector('#feedback-hub-title, #feedback-hub-chat-input');
+                    (field || modal).focus({ preventScroll: true });
+                })));
+            },
+            // Tab goes round in the window: a link behind it would cost the typed text.
+            keepFocus(event) {
+                if (!this.showModal) return;
+                const modal = this.$refs.window;
+                const stops = [...modal.querySelectorAll('button, input, textarea, video')].filter((stop) => !stop.matches(':disabled') && stop.getClientRects().length);
+                const at = stops.indexOf(document.activeElement);
+                if (at !== -1 && at !== (event.shiftKey ? 0 : stops.length - 1)) return;
+                event.preventDefault();
+                (stops.at(event.shiftKey ? -1 : 0) || modal).focus();
+            },
+            // A standing listener would switch off the browser's fast Back.
+            guardLeaving(needed) {
+                window[needed ? 'addEventListener' : 'removeEventListener']('beforeunload', this.warnLeaving);
+            },
+            warnLeaving(event) { event.preventDefault(); event.returnValue = ''; },
 
             closeModal() {
                 this.showModal = false;
@@ -72,7 +107,7 @@
             },
 
             start() {
-                if (this.submitting) { this.openModal(); return; }
+                if (this.submitting || this.hasInput()) { this.openModal(); return; }
                 this.reset();
 
                 if (window.FeedbackHubInspector) {
@@ -88,7 +123,7 @@
                 if (this.submitting || this.hasInput()) return;
                 this.close();
             },
-            // The automatic screenshot does not count: nobody typed that.
+            // The automatic screenshot does not count.
             hasInput() {
                 return Boolean(this.title.trim() || this.description.trim() || this.chatInput.trim()
                     || this.chatMessages.some((message) => message.role === 'user'));
@@ -118,7 +153,7 @@
 
             reset() {
                 this.draftId++;
-                this.submitting = false;
+                this.stopSending();
                 this.error = '';
                 this.type = 'bug';
                 this.title = '';
@@ -202,20 +237,23 @@
             },
 
             async submit() {
-                if (!this.title || this.submitting) return;
+                if (!this.title.trim() || this.submitting) return;
 
                 const draft = this.draftId;
                 const isCurrent = () => this.draftId === draft;
                 this.error = '';
                 this.submitting = true;
+                const slowTimer = setTimeout(() => { if (isCurrent()) this.slow = true; }, this.slowNoticeMs);
+                this.$refs.window?.focus({ preventScroll: true });
 
                 try {
-                    // Everything that is sent is taken before the first await, so it all belongs to this report.
+                    // Taken before the first await, so all of it belongs to this report.
                     const payload = this.redactPayload({
                         type: this.type,
                         title: this.title,
                         description: this.description,
-                        url: this.currentUrl(),
+                        // The page of the picture, not the one navigated to since.
+                        url: this.sessionData?.url || this.currentUrl(),
                         element_selector: this.elementSelector,
                         element_rect: this.elementRect,
                         screenshot: this.screenshot,
@@ -231,7 +269,8 @@
                     if (this.sessionEnded(response)) throw this.failure(this.sessionMessage);
 
                     const data = await this.readJson(response);
-                    if (!response.ok) throw this.failure(this.refusal(response, data));
+                    // Without id or reference something else answered, like the sign-in page of a network.
+                    if (!response.ok || !(data.id || data.reference)) throw this.failure(this.refusal(response, data));
 
                     if (isCurrent()) this.close();
                     this.notify('Feedback verzonden', data.reference ? `Referentie: ${data.reference}` : '', 'success');
@@ -243,15 +282,20 @@
                     this.error = `Niet verstuurd, je tekst staat er nog. ${error.reason || 'Probeer het opnieuw.'}`;
                     // The window shows this itself, right above its buttons.
                     if (!this.showModal) this.notify('Er ging iets mis', this.error, 'danger');
+                    else this.$nextTick(() => this.$refs.send?.focus({ preventScroll: true }));
                 } finally {
-                    if (isCurrent()) this.submitting = false;
+                    clearTimeout(slowTimer);
+                    if (isCurrent()) this.stopSending();
                 }
+            },
+            stopSending() {
+                Object.assign(this, { submitting: false, slow: false });
             },
 
             sessionMessage: 'Je bent uitgelogd. Laat dit venster open, log in een ander tabblad in en probeer het daarna hier opnieuw.',
             noConnectionMessage: 'Er is geen verbinding.',
 
-            // An error whose reason may be shown to a person; any other error only gets a general text.
+            // Only such a reason is shown to a person; any other error gets a general text.
             failure(reason) {
                 return Object.assign(new Error(reason), { reason });
             },
@@ -322,12 +366,10 @@
 
             timeLimit(ms) {
                 if (window.AbortSignal?.timeout) return AbortSignal.timeout(ms);
-                if (!window.AbortController) return undefined;
+                const controller = window.AbortController && new AbortController();
+                setTimeout(() => controller?.abort(), ms);
 
-                const controller = new AbortController();
-                setTimeout(() => controller.abort(), ms);
-
-                return controller.signal;
+                return controller?.signal;
             },
 
             // An answer without JSON is an empty one; an answer that breaks off is no answer.

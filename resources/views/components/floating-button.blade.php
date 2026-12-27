@@ -35,12 +35,14 @@
             .fh-chat-form { display: flex; align-items: center; gap: 8px; }
             .fh-chat-form .fh-input { flex: 1 1 auto; min-width: 0; }
             .fh-fields { min-width: 0; margin: 0; border: 0; padding: 0; }
-            .fh-error { flex: none; margin: 0; padding: 10px 18px; background: #fef2f2; color: #b91c1c; font-size: 13px; line-height: 1.4; }
+            .fh-modal:focus { outline: none; }
+            .fh-error, .fh-slow { flex: none; margin: 0; padding: 10px 18px; background: #fef2f2; color: #b91c1c; font-size: 13px; line-height: 1.4; }
+            .fh-slow { background: #f1f5f9; color: #475569; }
             @media (max-width: 480px) {
                 .fh-backdrop { padding: 12px; }
                 .fh-modal { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
                 .fh-header, .fh-footer, .fh-body { padding: 14px; }
-                .fh-error { padding: 10px 14px; }
+                .fh-error, .fh-slow { padding: 10px 14px; }
             }
         </style>
 
@@ -53,6 +55,9 @@
         </script>
     @endonce
 
+    {{-- Livewire keeps this wrapper (and what is typed in it) across wire:navigate. x-persist sits on a plain
+         wrapper: on the x-data element itself Livewire would initialise the component a second time. --}}
+    <div x-persist="feedback-hub">
     <div
         x-data="feedbackHubWidget({ endpoint: @js(route('feedback-hub.store')), chatEndpoint: @js(route('feedback-hub.chat'), JSON_UNESCAPED_SLASHES), csrfEndpoint: @js(route('feedback-hub.csrf'), JSON_UNESCAPED_SLASHES), chatEnabled: {{ $chatEnabled ? 'true' : 'false' }} })"
         x-on:feedback-hub-captured.window="handleCapture($event.detail)"
@@ -70,8 +75,8 @@
             </button>
         @endif
 
-        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="dismiss" x-on:keydown.escape.window="dismiss">
-            <section class="fh-modal" x-show="showModal" x-transition x-on:click.stop role="dialog" aria-modal="true" aria-labelledby="feedback-hub-heading" x-on:input="error = ''">
+        <div class="fh-backdrop" x-cloak x-show="showModal" x-transition.opacity x-on:click.self="$event.detail > 1 || dismiss()" x-on:keydown.escape.window="dismiss" x-on:keydown.tab.window="keepFocus">
+            <section class="fh-modal" x-show="showModal" x-transition x-on:click.stop role="dialog" aria-modal="true" aria-labelledby="feedback-hub-heading" x-ref="window" tabindex="-1" x-on:input="error = ''">
                 <header class="fh-header">
                     <h2 id="feedback-hub-heading" class="fh-title">Feedback geven</h2>
                     <button type="button" class="fh-icon" x-on:click="close" :disabled="submitting" aria-label="Sluiten">×</button>
@@ -149,14 +154,16 @@
                 </div>
 
                 <p class="fh-error" x-cloak x-show="error" x-text="error" role="alert"></p>
+                <p class="fh-slow" x-cloak x-show="slow" role="status">Dit duurt langer dan normaal. Je tekst blijft staan.</p>
                 <footer class="fh-footer">
                     <button type="button" class="fh-secondary" x-on:click="close" :disabled="submitting">Annuleren</button>
-                    <button type="button" class="fh-primary" x-show="mode !== 'chat'" x-on:click="submit" :disabled="submitting || !title">
+                    <button type="button" x-ref="send" class="fh-primary" x-show="mode !== 'chat'" x-on:click="submit" :disabled="submitting || !title.trim()">
                         <span x-show="!submitting">Versturen</span>
                         <span x-show="submitting">Bezig...</span>
                     </button>
                 </footer>
             </section>
         </div>
+    </div>
     </div>
 @endauth
