@@ -516,6 +516,24 @@ it('logs only interactive text and deactivates history wrappers retained by anot
         window.FeedbackHubInspector = {getSelector: el => '#' + el.id, redactText: value => value};
         document.body.insertAdjacentHTML('afterbegin', '<div id="noninteractive">Private customer text</div><button id="interactive"><span>  Planning   opslaan </span></button>');
     JS);
+it('keeps the address and title of the picture in the follow-up window', function (): void {
+    $page = videoFeedbackPage('follow');
+    $page->script(<<<'JS'
+        document.title = 'A later page';
+        window.dispatchEvent(new CustomEvent('feedback-hub-captured', { detail: {
+            title: 'The page pointed at',
+            sessionData: { url: 'https://app.example.test/pointed-at', viewport: { width: 800, height: 600 } },
+        } }));
+        window.widget = document.querySelector('[data-feedback-hub-widget]')._x_dataStack[0];
+        null;
+        JS);
+
+    $page->assertScript('window.widget.pageContext.url', 'https://app.example.test/pointed-at')
+        ->assertScript('window.widget.pageContext.title', 'The page pointed at')
+        ->assertScript('window.widget.pageContext.viewport.width', 800)
+        ->assertScript('window.widget.sessionData.title', 'The page pointed at');
+});
+
     startVideo($page)->click('#noninteractive')->click('#interactive span');
     $page->script(<<<'JS'
         const previous = history.pushState;

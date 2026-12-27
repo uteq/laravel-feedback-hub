@@ -291,13 +291,9 @@
                     return this.redactText(el?.getAttribute('aria-label') || el?.labels?.[0]?.textContent || el?.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60);
                 } catch (_) { return ''; }
             },
-            capturePageContext() {
-                const elementLabel = this.selectedLabel();
-                this.pageContext = {
-                    url: this.currentUrl(), title: document.title,
-                    label: [this.contextLabel || document.title, elementLabel].filter(Boolean).join(' · '),
-                    viewport: { width: window.innerWidth, height: window.innerHeight },
-                };
+            capturePageContext({ url = this.currentUrl(), title = document.title, viewport = { width: innerWidth, height: innerHeight } } = {}) {
+                const label = [this.contextLabel || title, this.selectedLabel()].filter(Boolean).join(' · ');
+                this.pageContext = { url, title, label, viewport };
             },
             contextText() {
                 return this.pageContext?.label || [this.contextLabel || document.title, this.selectedLabel()].filter(Boolean).join(' · ');
@@ -333,7 +329,7 @@
                 this.networkRequests = detail.networkRequests || [];
                 this.formState = detail.formState || null;
                 if (this.followUpUrl) {
-                    this.capturePageContext();
+                    this.capturePageContext({ ...detail.sessionData, title: detail.title });
                     this.sessionData = { ...(this.sessionData || this.collectSessionData()), title: this.pageContext.title };
                 }
                 this.openModal();
