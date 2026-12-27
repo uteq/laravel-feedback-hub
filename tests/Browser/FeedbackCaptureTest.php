@@ -225,3 +225,41 @@ it('does not press the link or button you point at', function (): void {
     $page->script('document.querySelector("#press-target").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))');
     $page->assertScript('window.pressed.join()', 'mousedown');
 });
+
+it('does not open the link that is double-clicked while pointing', function (string $picture): void {
+    $page = feedbackPage('normal');
+    $page->assertScript('!!window.FeedbackHubInspector?.highlightOverlay');
+    $page->script(<<<'JS'
+        window.pressed = [];
+        const link = document.createElement('a');
+        link.id = 'press-target'; link.href = '/_fh/blank'; link.textContent = 'Een link in de pagina';
+        ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick'].forEach(name => link.addEventListener(name, () => window.pressed.push(name)));
+        document.querySelector('#capture-target').after(link);
+        window.captureStart = performance.now();
+        window.fhState = () => window.Alpine.$data(document.querySelector('[data-feedback-hub-widget]'));
+        null; // Playwright would call a function that comes last.
+        JS);
+    if ($picture === 'fails') {
+        $page->script("window.FeedbackHubInspector.captureScreenshot = () => new Promise((_, reject) => setTimeout(() => reject(new Error('No picture')), 150)); null");
+    }
+    $page->click('button[aria-label="Feedback geven"]')
+        ->assertScript('window.FeedbackHubInspector.active');
+
+    $page->page()->locator('#press-target')->dblclick();
+
+    if ($picture === 'arrives') {
+        $page->assertScript('window.fhState().showModal && !!window.fhState().screenshot');
+        // The second click of a slow double click lands on the dark area: that does not close the window either.
+        $page->script("document.querySelector('.fh-backdrop').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))");
+        $page->assertScript('window.fhState().showModal')->fill('#feedback-hub-title', 'Knop werkt niet');
+        $page->click('.fh-footer .fh-secondary')->assertScript('window.fhState().showModal', false);
+    } else {
+        $page->script('new Promise(resolve => setTimeout(resolve, 400))');
+    }
+    $page->assertScript('window.pressed.join()', '')
+        ->assertScript('window.location.pathname.startsWith("/_fh/page")');
+
+    // The page gets its clicks back.
+    $page->script("document.querySelector('#press-target').addEventListener('click', event => event.preventDefault())");
+    $page->click('#press-target')->assertScript('window.pressed.join()', 'pointerdown,mousedown,pointerup,mouseup,click');
+})->with(['arrives', 'fails']);
